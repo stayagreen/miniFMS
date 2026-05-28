@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.npm-cache/
+*.log
+data/*.db
+data/*.db-*
+.env
+_other_conversations/
