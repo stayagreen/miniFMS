@@ -138,6 +138,19 @@ tr:last-child td { border-bottom: 0; }
 .invoice-empty h2 { font-size: 1.05rem; }
 .invoice-empty hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 .invoice-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cash-preview { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 15px; background: #e7f5ef; }
+.cash-preview h2, .cash-preview p { margin: 0; }
+.cash-preview h2 { font-size: 1rem; }
+.cash-preview p { color: var(--muted); font-size: .82rem; }
+.cash-preview strong { color: #086753; font-size: 1.6rem; font-variant-numeric: tabular-nums; margin-left: auto; }
+.settlement-controls { justify-content: flex-start; gap: 10px; flex-wrap: wrap; }
+.settlement-controls input, .settlement-controls select { border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; font: inherit; min-height: 36px; background: white; }
+.settlement-columns, .settlement-checks { margin-bottom: 14px; }
+.settlement-columns li strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.settlement-total { font-weight: 700; color: var(--accent); }
+.settlement-tabs { width: max-content; max-width: 100%; margin-bottom: 11px; }
+.settlement-search { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 9px; }
+.settlement-search input { border: 1px solid var(--line); border-radius: 7px; min-height: 36px; padding: 5px 8px; font: inherit; max-width: 100%; }
 #expense-dialog .section-title { margin-bottom: 12px; }
 #expense-form-note { margin: 0 0 12px; }
 .expense-form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }

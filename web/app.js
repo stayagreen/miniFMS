@@ -2,9 +2,10 @@ const $ = (selector) => document.querySelector(selector);
 const buttons = (selector) => document.querySelectorAll(selector);
 const content = $('#content');
 const selection = { page: 'overview', period: '14', shop: '', kind: 'orders', category: '', offset: 0 };
-const names = { overview: '经营总览', records: '账目明细', expenses: '经营支出', tax: '税务申报', invoices: '发票管理', sources: '数据同步', activity: '操作日志' };
+const names = { overview: '经营总览', settlement: '结算核对', records: '账目明细', expenses: '经营支出', tax: '税务申报', invoices: '发票管理', sources: '数据同步', activity: '操作日志' };
 const descriptions = {
   overview: '查看店铺营业、退款和平台资金。',
+  settlement: '按店铺余额动账确认到账，逐笔核对订单、退款和平台扣费。',
   records: '按来源查看订单、退款、账单与采购匹配。',
   expenses: '归集人员、厂房、办公和运营等非平台费用。',
   tax: '按纳税主体归集季度资料，核对税费测算与缺项。',
@@ -38,8 +39,10 @@ const auditDialog = $('#audit-dialog');
 const activityActions = { view: '浏览', open: '打开入口', create: '登记支出', edit: '编辑支出', delete: '移到回收站',
   restore: '恢复', upload: '上传附件', preview: '预览附件', download: '下载', sync: '自动同步', review: '待补充' };
 let expenseDraft, expenseFlash = '', attachmentExpense, attachmentBusy = false;
-let currentStatus, currentReport, currentRecords, currentTax, currentExpenses, currentActivity, currentInvoices;
+let currentStatus, currentReport, currentRecords, currentTax, currentExpenses, currentActivity, currentInvoices, currentSettlement;
 let requestId = 0, chartObserver, auditSelection, auditFlash = '', mobileLanLink;
+let settlementMonth = '', settlementShop = null, settlementKind = 'wallet', settlementOffset = 0, settlementAction = '', settlementError = '';
+let settlementOrder = '', settlementOrderHash = '';
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (symbol) => ({
@@ -110,7 +113,9 @@ async function load({ quiet = false } = {}) {
     const expenseCall = ['expenses', 'overview'].includes(selection.page) ? json(`/api/expenses?${expenseQuery}`) : null;
     const auditCall = selection.page === 'activity' ? json(`/api/activity?offset=${selection.offset}`) : null;
     const invoiceCall = selection.page === 'invoices' ? json(`/api/invoices?${expenseQuery}&offset=${selection.offset}`) : null;
-    const [report, records, tax, expenses, activity, invoices] = await Promise.all([reportCall, recordsCall, taxCall, expenseCall, auditCall, invoiceCall]);
+    const settlementQuery = new URLSearchParams(selection.page === 'overview' ? { summary: 1 } : { month: settlementMonth, shop: settlementShop || '' });
+    const settlementCall = ['overview', 'settlement'].includes(selection.page) ? json(`/api/settlement?${settlementQuery}`) : null;
+    const [report, records, tax, expenses, activity, invoices, settlement] = await Promise.all([reportCall, recordsCall, taxCall, expenseCall, auditCall, invoiceCall, settlementCall]);
     if (id !== requestId) return;
     currentStatus = status;
     currentReport = report;
@@ -119,6 +124,7 @@ async function load({ quiet = false } = {}) {
     currentExpenses = expenses;
     currentActivity = activity;
     currentInvoices = invoices;
+    currentSettlement = settlement;
     $('#range-caption').textContent = `${start} 至 ${end}`;
     for (const field of $('#date-form').querySelectorAll('input')) {
       field.value = field.name === 'start' ? start : end;
@@ -164,8 +170,9 @@ function drawPage() {
     else link.removeAttribute('aria-current');
   }
   const top = $('#top-status');
-  top.dataset.tone = status.demo ? 'quiet' : problem ? 'warning' : status.configured ? 'ok' : 'quiet';
-  const label = status.demo ? '演示数据' : problem ? '同步有异常' : status.running ? '正在同步' : status.configured ? '自动同步已开启' : '等待平台授权';
+  top.dataset.tone = status.demo ? 'quiet' : problem ? 'warning' : status.configured || status.settlement_available ? 'ok' : 'quiet';
+  const label = status.demo ? '演示数据' : problem ? '同步有异常' : status.running ? '正在同步' : status.configured ? '自动同步已开启'
+    : status.settlement_available ? '已采集千帆结算' : '等待平台授权';
   top.innerHTML = `<span class="dot"></span>${label}`;
   const shopFilter = page === 'overview' || page === 'records';
   const filters = shopFilter || page === 'expenses' || page === 'invoices';
@@ -197,7 +204,7 @@ function drawPage() {
   const warnings = [];
   if (status.demo) warnings.push(page === 'tax' ? '演示环境。税务口径和金额为独立示例。' : '演示环境，金额为模拟数据。');
   else if (['overview', 'records', 'sources'].includes(page)) {
-    if (!status.configured) warnings.push('连接授权来源后，系统会自动同步平台数据。');
+    if (!status.configured && (page !== 'overview' || !status.settlement_available)) warnings.push('连接授权来源后，系统会自动同步账目明细。');
     else if (status.error) warnings.push(status.error);
     else if (problem) warnings.push('有同步任务需要关注。可在「数据同步」查看时间范围与错误原因。');
   }
@@ -208,6 +215,7 @@ function drawPage() {
 
   chartObserver?.disconnect();
   if (page === 'overview') overview();
+  else if (page === 'settlement') settlementPage();
   else if (page === 'records') recordsPage();
   else if (page === 'expenses') expensesPage();
   else if (page === 'tax') taxPage();
@@ -244,11 +252,16 @@ function overview() {
     return `<div class="source-row"><div><strong>${esc(platformNames[group.platform])}</strong><small>${esc(group.name)}</small></div>
       <span class="chip ${tone}">${label}</span></div>`;
   }).join('');
-  content.innerHTML = `<section class="cards" aria-label="经营指标">
+  const cash = currentSettlement?.check;
+  const cashNote = cash ? `${esc(cash.month)} · ${esc(cash.shop.name)} · ${cash.verified ? '核对通过' : '待核对'}` : '按店铺余额动账日统计';
+  content.innerHTML = `<section class="panel cash-preview" aria-label="平台结算到账">
+      <div><h2>平台结算到账</h2><p>${cashNote}</p></div>
+      <strong>${money(cash?.actual)}</strong><a class="button secondary" href="#settlement">查看结算核对</a>
+    </section><section class="cards" aria-label="经营指标">
       ${metricCard('订单实付', shown('orders', m.paid), ready('orders') ? `${integer.format(m.orders)} 笔已付订单` : '等待订单数据', true)}
       ${metricCard('成功退款', shown('refunds', m.refund), '按退款成功日期统计')}
       ${metricCard('平台账单净额', shown('bills', m.platform_net), '平台账单流入减流出')}
-      ${metricCard('订单贡献利润', ready('refunds') ? money(m.contribution) : '—', `${integer.format(m.profit_orders)} 单成本与费用已匹配${fees}`)}
+      ${metricCard('订单贡献利润（经营参考）', ready('refunds') ? money(m.contribution) : '—', `${integer.format(m.profit_orders)} 单成本与费用已匹配${fees}`)}
     </section>
     <div class="columns">
       <section class="panel">
@@ -698,6 +711,131 @@ $('#audit-restore-confirm').addEventListener('click', async () => {
   }
 });
 
+const settlementTabs = {
+  wallet: ['余额流水', [['occurred', '动账时间'], ['kind', '交易类型'], ['label', '分项'], ['input', '收入'],
+    ['output', '支出'], ['balance', '动账后余额'], ['order', '关联订单']]],
+  orders: ['订单结算', [['occurred', '平台结算时间'], ['kind', '类型'], ['order', '关联订单'],
+    ['gross', '货款／退款'], ['charges', '扣费／冲回'], ['net', '结算净额']]],
+  services: ['其他服务款', [['occurred', '平台结算时间'], ['kind', '费用项目'], ['order', '关联订单'],
+    ['net', '净额'], ['linked', '余额关联']]],
+};
+
+function settlementValue(row, key) {
+  if (key === 'linked') return row.linked ? '已匹配' : '待核对';
+  if (key === 'order') return row.order ? `…${esc(row.order.slice(-8))}` : '—';
+  if (key === 'input') return money(row.income);
+  if (key === 'output') return money(row.expense);
+  if (['gross', 'charges', 'net', 'balance'].includes(key)) return money(row[key]);
+  return esc(row[key]);
+}
+
+function settlementPage() {
+  const data = currentSettlement;
+  const item = data.check;
+  const latestMonth = dateOffset(`${currentStatus.today.slice(0, 7)}-01`, -1).slice(0, 7);
+  const chosenMonth = settlementMonth || data.month || latestMonth;
+  settlementMonth = chosenMonth;
+  settlementShop ??= item?.shop.id || '';
+  const shops = new Map(data.options.map((entry) => [entry.id, entry.name]));
+  const shopOptions = [...shops].map(([id, name]) =>
+    `<option value="${esc(id)}"${id === settlementShop ? ' selected' : ''}>${esc(name)}</option>`).join('');
+  const busy = Boolean(data.job.running || settlementAction);
+  const controls = `<div class="filters settlement-controls">
+    <label>结算月份 <input id="settlement-month" type="month" value="${esc(chosenMonth)}" min="2026-04" max="${latestMonth}"></label>
+    ${shops.size ? `<label class="shop-select">店铺 <select id="settlement-shop"><option value="">当前千帆店铺</option>${shopOptions}</select></label>` : ''}
+    ${currentStatus.demo ? '' : `<button type="button" class="button secondary" data-settlement-action="browser"${busy ? ' disabled' : ''}>打开千帆采集浏览器</button>
+      <button type="button" class="button primary" data-settlement-action="sync"${busy ? ' disabled' : ''}>${data.job.running ? '正在采集…' : '同步这个月'}</button>`}
+    </div>`;
+  const message = settlementError || data.job.error;
+  const notice = message ? `<p class="notice" role="status">${esc(message)}</p>` : '';
+  if (!item) {
+    content.innerHTML = `${controls}${notice}<section class="panel"><p class="empty">这个月还没有结算记录。登录千帆采集浏览器后可同步。</p></section>`;
+    return;
+  }
+  const [tabName, fields] = settlementTabs[settlementKind];
+  const details = settlementOrderHash ? item[settlementKind].filter(row => row.order === settlementOrderHash) : item[settlementKind];
+  const maxOffset = Math.max(0, Math.floor((details.length - 1) / 50) * 50);
+  settlementOffset = Math.min(settlementOffset, maxOffset);
+  const shown = details.slice(settlementOffset, settlementOffset + 50);
+  const table = shown.length ? `<div class="table-wrap"><table aria-label="${tabName}"><thead><tr>${fields.map(([, label]) =>
+    `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${shown.map(row => `<tr>${fields.map(([key]) =>
+    `<td class="${['occurred', 'order'].includes(key) ? 'nowrap' : ''}">${settlementValue(row, key)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+    : `<p class="empty">${settlementOrderHash ? '该订单在这一类没有明细。' : '这一类没有明细。'}</p>`;
+  const orderRows = Object.entries(item.order_groups).sort(([a], [b]) => Number(a === '退款') - Number(b === '退款'));
+  const categories = [...orderRows.map(([kind, group]) => [kind === '结算入账' ? '订单结算' : kind, group]),
+    ...Object.entries(item.service_groups)];
+  const profitNote = item.cost_error ? esc(item.cost_error) : !item.verified ? '等待结算差额处理'
+    : !item.costs ? '等待核实该店实付采购和经营支出' : '实际到账扣除已核实实付款';
+  const line = (label, value, style = '') =>
+    `<li class="${style}"><span>${label}</span><strong>${money(value)}</strong></li>`;
+  content.innerHTML = `${controls}${notice}
+    <p class="range-caption">${esc(item.shop.name)} · ${esc(item.month)} · CDP 采集于 ${esc(displayTime(item.saved_at))}</p>
+    <section class="cards" aria-label="结算核对指标">
+      ${metricCard('店铺实际净到账', money(item.actual), '结算动账收入减支出', true)}
+      ${metricCard('逐笔复算净额', money(item.calculated), `平台月单 ${money(item.statement_net)}`)}
+      ${metricCard('余额核对差额', money(item.gap), item.verified ? '核对通过' : '待核对')}
+      ${metricCard('到账口径经营净额', item.cash_profit == null ? '待核算' : money(item.cash_profit), profitNote)}
+    </section>
+    <div class="columns settlement-columns">
+      <section class="panel"><div class="section-title"><h2>结算构成</h2><span class="chip quiet">${item.counts[0] + item.counts[1]} 条结算明细</span></div>
+        <ul class="list">${categories.map(([label, group]) => line(`${esc(label)} · ${group.count} 条`, group.net)).join('')}
+          ${line('逐笔净额', item.calculated, 'settlement-total')}</ul>
+        <p class="tip">订单结算栏已包含平台扣费，退款栏含费用冲回。服务款按独立流水加减。</p>
+      </section>
+      <section class="panel"><div class="section-title"><h2>余额和营业额</h2><span class="chip ${item.verified ? 'quiet' : 'warning'}">${item.verified ? '核对通过' : '待核对'}</span></div>
+        <ul class="list">
+          ${line('期初余额', item.opening)}${line('非营业资金划转', item.transfers)}
+          ${item.unknown_count ? line(`未归类动账（${item.unknown_count} 笔）`, item.unclassified) : ''}
+          ${line('期末余额', item.closing)}${line(`营业额（支付日 · ${item.sales.order_count} 笔）`, item.sales.paid)}
+          ${line('当月退款（退款发生日）', item.sales.refund_by_date)}
+          ${item.costs ? line('实付采购', item.costs.procurement_paid) + line('实付经营支出', item.costs.operating_paid) : ''}
+        </ul>
+      </section>
+    </div>
+    <details class="panel settlement-checks"><summary>核对依据 · ${item.checks.filter(check => check.ready).length}／${item.checks.length} 项通过</summary>
+      <ul class="list">${item.checks.map(check => `<li><span>${esc(check.name)}</span><span class="chip ${check.ready ? 'quiet' : 'warning'}">${check.ready ? '通过' : '待核对'}</span></li>`).join('')}</ul>
+      <p class="tip">服务款已匹配 ${item.service_links}／${item.counts[1]} 笔。<a href="https://ark.xiaohongshu.com/app-finance/bill/settle" target="_blank" rel="noopener">千帆结算单</a> · <a href="https://ark.xiaohongshu.com/app-merchant/third-settle/account" target="_blank" rel="noopener">余额动账明细</a></p>
+    </details>
+    <section class="panel"><div class="section-title"><h2>逐笔明细</h2><span class="chip quiet">${details.length} 条</span></div>
+      <form id="settlement-search" class="settlement-search">
+        <input type="search" name="order" aria-label="平台订单号" placeholder="输入平台订单号" inputmode="numeric" pattern="[0-9]{12,64}"
+          maxlength="64" value="${esc(settlementOrder)}"><button type="submit" class="button secondary">查找订单</button>
+      </form>
+      <div class="segmented settlement-tabs">${Object.entries(settlementTabs).map(([key, [label]]) =>
+        `<button type="button" data-settlement-kind="${key}" aria-pressed="${key === settlementKind}">${label}</button>`).join('')}</div>
+      ${table}
+      ${details.length > 50 ? `<div class="pager"><button class="button secondary" type="button" data-settlement-step="-50"${!settlementOffset ? ' disabled' : ''}>上一页</button>
+      <span>第 ${1 + settlementOffset / 50} 页</span><button class="button secondary" type="button" data-settlement-step="50"${settlementOffset >= maxOffset ? ' disabled' : ''}>下一页</button></div>` : ''}
+    </section>`;
+}
+
+async function settlementCommand(action) {
+  if (settlementAction) return;
+  settlementAction = action;
+  settlementError = '';
+  settlementPage();
+  try {
+    await post(`/api/settlement/${action}`, action === 'sync' ? { month: settlementMonth, shop: settlementShop || '' } : {});
+    if (action === 'browser') settlementError = '千帆采集浏览器已打开。登录后可点「同步这个月」。';
+  } catch (error) {
+    settlementError = error.message;
+  } finally {
+    settlementAction = '';
+    if (selection.page === 'settlement') load({ quiet: true });
+  }
+}
+
+content.addEventListener('submit', async (event) => {
+  if (event.target.id !== 'settlement-search') return;
+  event.preventDefault();
+  const number = event.target.elements.order.value.trim();
+  const hash = number ? await crypto.subtle.digest('SHA-256', new TextEncoder().encode(number)) : null;
+  settlementOrder = number;
+  settlementOrderHash = hash ? Array.from(new Uint8Array(hash).slice(0, 12), n => n.toString(16).padStart(2, '0')).join('') : '';
+  settlementOffset = 0;
+  if (selection.page === 'settlement') settlementPage();
+});
+
 function route() {
   const [page, kind] = location.hash.slice(1).split('/');
   selection.page = Object.hasOwn(names, page) ? page : 'overview';
@@ -736,6 +874,19 @@ $('#date-form').addEventListener('submit', (event) => {
 content.addEventListener('click', (event) => {
   const target = event.target.closest('button');
   if (!target) return;
+  if (selection.page === 'settlement') {
+    if (target.dataset.settlementKind) {
+      settlementKind = target.dataset.settlementKind;
+      settlementOffset = 0;
+      settlementPage();
+    } else if (target.dataset.settlementStep) {
+      settlementOffset += Number(target.dataset.settlementStep);
+      settlementPage();
+    } else if (target.dataset.settlementAction) {
+      settlementCommand(target.dataset.settlementAction);
+    }
+    return;
+  }
   if (target.dataset.kind) {
     location.hash = `records/${target.dataset.kind}`;
   } else if (target.dataset.editExpense) {
@@ -762,6 +913,15 @@ content.addEventListener('click', (event) => {
   }
 });
 content.addEventListener('change', (event) => {
+  if (['settlement-month', 'settlement-shop'].includes(event.target.id)) {
+    if (!event.target.checkValidity() || (event.target.id === 'settlement-month' && !event.target.value)) return;
+    if (event.target.id === 'settlement-month') settlementMonth = event.target.value;
+    else settlementShop = event.target.value;
+    settlementOffset = 0;
+    settlementError = '';
+    load();
+    return;
+  }
   if (event.target.id === 'expense-category') {
     selection.category = event.target.value;
     selection.offset = 0;
@@ -778,6 +938,9 @@ content.addEventListener('change', (event) => {
   load();
 });
 window.addEventListener('hashchange', route);
+window.setInterval(() => {
+  if (!document.hidden && selection.page === 'settlement' && currentSettlement?.job.running) load({ quiet: true });
+}, 3500);
 window.setInterval(() => {
   if (!document.hidden && !expenseDialog.open && !attachmentDialog.open && !auditDialog.open && !$('#dates').open
       && !document.activeElement.closest('select, #content')) load({ quiet: true });

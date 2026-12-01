@@ -20,6 +20,10 @@ h2 { font-size: 1.05rem; }
 .range-select select { min-height: 44px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); font: inherit; padding: 0 7px 0 10px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .sales-card { background: #123e34; color: #fff; border-radius: 20px; padding: 18px 20px; overflow-wrap: anywhere; }
+.mobile-cash { background: #e4f2eb; border: 1px solid #cce4d9; border-radius: 15px; margin-bottom: 12px; padding: 11px 14px; }
+.mobile-cash p { color: var(--soft); font-size: .73rem; margin-bottom: 5px; overflow-wrap: anywhere; }
+.mobile-cash div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: .9rem; }
+.mobile-cash strong { color: var(--green); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .sales-card span, .sales-card dt, #mobile-profit-note { color: #c7e0d8; font-size: .8rem; }
 .sales-card > strong { display: block; font: 680 clamp(1.95rem, 8vw, 2.65rem)/1.25 system-ui; letter-spacing: -.045em; margin: 4px 0; }
 .sales-foot, .quick-metrics { display: grid; gap: 10px; }

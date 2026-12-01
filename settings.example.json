@@ -7,5 +7,6 @@
   },
   "tax": {"file": "", "portal": "https://etax.guangdong.chinatax.gov.cn/"},
   "expenses": {"file": "", "sheet": ""},
-  "invoices": {"endpoint": "", "from": "2000-01-01", "account": ""}
+  "invoices": {"endpoint": "", "from": "2000-01-01", "account": ""},
+  "settlement": {"cost_file": ""}
 }

@@ -16,8 +16,12 @@
     <section id="view-overview" class="mobile-view" aria-labelledby="overview-heading">
       <div class="view-heading"><div><h1 id="overview-heading">经营看板</h1><p class="range-date" data-range-date>正在读取</p></div>
         <label class="range-select"><span class="visually-hidden">看板时间范围</span><select data-mobile-range><option value="month">本月</option><option value="30">近 30 天</option></select></label></div>
-      <section class="sales-card" aria-label="订单贡献利润">
-        <span>订单贡献利润</span><strong id="mobile-profit">—</strong>
+      <section class="mobile-cash" id="mobile-cash" aria-label="平台结算到账" hidden>
+        <p id="mobile-cash-period"></p><div><span>店铺实际净到账</span><strong id="mobile-cash-value">—</strong></div>
+        <div><span>到账口径经营净额</span><strong id="mobile-cash-profit">待核算</strong></div>
+      </section>
+      <section class="sales-card" aria-label="订单贡献利润（经营参考）">
+        <span>订单贡献利润 · 经营参考</span><strong id="mobile-profit">—</strong>
         <p id="mobile-profit-note">正在读取</p>
         <dl class="sales-foot">
           <div><dt>销售净额</dt><dd id="mobile-sales">—</dd></div>

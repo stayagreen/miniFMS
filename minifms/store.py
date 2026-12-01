@@ -5,6 +5,7 @@ from datetime import date, timedelta
 
 from .config import PLATFORMS, now
 from .invoices import SCHEMA as INVOICE_SCHEMA
+from .settlement import SCHEMA as SETTLEMENT_SCHEMA
 
 
 SCHEMA = """
@@ -126,6 +127,7 @@ class Store:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
             db.executescript(INVOICE_SCHEMA)
+            db.executescript(SETTLEMENT_SCHEMA)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(expenses)")}
             if "origin" not in columns:
                 db.execute("ALTER TABLE expenses ADD COLUMN origin TEXT NOT NULL DEFAULT 'workbook'")
@@ -329,6 +331,10 @@ class Store:
     def has_expenses(self):
         with self.connect() as db:
             return db.execute("SELECT 1 FROM expenses WHERE deleted=0 LIMIT 1").fetchone() is not None
+
+    def has_settlement(self):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM settlement_snapshots LIMIT 1").fetchone() is not None
 
     def mobile_receipt(self, number):
         with self.connect() as db:

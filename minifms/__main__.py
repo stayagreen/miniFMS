@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
-from threading import Thread
+from threading import Lock, Thread
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .attachments import MAX_ATTACHMENT_SIZE, attachment_values, receipt_attachment_key
@@ -24,10 +24,12 @@ from .expenses import CATEGORIES, UNCATEGORIZED, manual_expense
 from .export import expense_template, workbook_bytes
 from .invoices import InvoiceSource, invoice_page
 from .qimen import QimenClient, SourceError
+from .settlement import month_dates, save_snapshot, settlement_report, valid_ref
 from .store import LISTS, Store, bounds, rows
 from .sync import Sync
 from .tax import quarter_for, workbench
 from .voice import OpenCode, book_spoken_expense
+from .xhs_cdp import collect as collect_xhs, open_browser as open_xhs_browser
 
 
 STATIC = {
@@ -42,7 +44,7 @@ STATIC = {
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MOBILE_STATIC = {"/mobile", "/mobile.css", "/mobile.js", "/attachments.js"}
 DESKTOP_VIEWS = {"overview": "经营总览", "records": "账目明细", "expenses": "经营支出", "tax": "税务申报",
-                 "sources": "数据同步", "invoices": "发票管理", "activity": "操作日志"}
+                 "sources": "数据同步", "invoices": "发票管理", "activity": "操作日志", "settlement": "结算核对"}
 MOBILE_VIEWS = {"overview": "经营看板", "expenses": "支出浏览", "entry": "记支出"}
 
 
@@ -69,6 +71,23 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
     accounts = mobile_accounts or {}
     attachment_secret = token_urlsafe(24)
     desktop_actor = desktop_user or f"本机 · {getuser()}"
+    settlement_lock = Lock()
+    settlement_job = {"month": "", "shop": "", "error": ""}
+    xhs_profile = store.path.parent / "xhs-browser"
+
+    def sync_settlement(month, shop):
+        try:
+            captured = collect_xhs(xhs_profile, month)
+            if shop and captured["shop"]["id"] != shop:
+                raise ValueError("千帆当前登录的店铺与选定店铺不同")
+            save_snapshot(store, captured, desktop_actor + " · 千帆 CDP")
+        except ValueError as error:
+            settlement_job["error"] = str(error)
+        except (sqlite3.Error, OSError):
+            logging.exception("保存千帆结算失败")
+            settlement_job["error"] = "本地结算记录无法保存，请重试"
+        finally:
+            settlement_lock.release()
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, content, media_type, status=200, filename=None, inline=False):
@@ -142,6 +161,12 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                     self.json(self.status())
                 elif url.path == "/api/dashboard":
                     self.json(store.dashboard(*period(parse_qs(url.query))))
+                elif path == "/api/settlement":
+                    query = parse_qs(url.query)
+                    summary = query.get("summary", ["0"])[0] == "1"
+                    result = settlement_report(store, query.get("month", [""])[0], query.get("shop", [""])[0],
+                                               settings.settlement_cost_file, include_rows=not summary)
+                    self.json({**result, "job": {**settlement_job, "running": settlement_lock.locked()}})
                 elif url.path == "/api/expenses":
                     query = parse_qs(url.query)
                     start, end, _ = period(query)
@@ -241,8 +266,10 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
             metrics["profit_orders"] = report["metrics"]["profit_orders"] if refunds_ready else None
             recent = [{key: item[key] for key in ("description", "category", "occurred", "amount",
                        "paid_on", "paid_amount", "attachment_count")} for item in expenses["rows"]]
+            cash = settlement_report(store, cost_file=settings.settlement_cost_file, include_rows=False)["check"]
+            cash = {key: cash[key] for key in ("shop", "month", "actual", "cash_profit", "verified")} if cash else None
             self.json({"start": str(start), "end": str(end), "metrics": metrics, "totals": expenses["totals"],
-                       "expenses": recent, "more": expenses["more"]})
+                       "expenses": recent, "more": expenses["more"], "cash": cash})
 
         def do_POST(self):
             origin = self.headers.get("Origin")
@@ -254,7 +281,8 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
             url = urlsplit(self.path)
             path = url.path
             mobile_paths = {"/api/mobile/expense", "/api/mobile/attachment", "/api/mobile/activity"}
-            desktop_paths = {"/api/expenses", "/api/expenses/delete", "/api/expense-attachments", "/api/activity", "/api/activity/restore"}
+            desktop_paths = {"/api/expenses", "/api/expenses/delete", "/api/expense-attachments", "/api/activity",
+                             "/api/activity/restore", "/api/settlement/sync", "/api/settlement/browser"}
             if path not in (mobile_paths if mobile_host else mobile_paths | desktop_paths):
                 self.json({"error": "页面不存在"}, 404)
                 return
@@ -275,6 +303,9 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 data = json.loads(self.rfile.read(size).decode("utf-8"))
                 if not isinstance(data, dict):
                     raise ValueError
+                if path in {"/api/settlement/sync", "/api/settlement/browser"}:
+                    self.manage_settlement(path, data)
+                    return
                 if path == "/api/mobile/expense":
                     result = book_spoken_expense(store, assistant, data, actor)
                     if result["state"] == "saved":
@@ -325,6 +356,34 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 logging.exception("登记支出失败")
                 self.json({"error": "暂时无法保存，请重试"}, 500)
 
+        def manage_settlement(self, path, data):
+            if demo:
+                self.json({"error": "请在正式工作台采集店铺结算"}, 403)
+                return
+            try:
+                if path.endswith("/browser"):
+                    open_xhs_browser(xhs_profile)
+                    self.record("open", "settlement", "", "打开千帆专用浏览器")
+                    self.json({"ok": True})
+                    return
+                month = data.get("month")
+                month_dates(month)
+                shop = data.get("shop", "")
+                if not valid_ref(shop, required=False):
+                    raise ValueError("结算店铺标识无效")
+                if not settlement_lock.acquire(blocking=False):
+                    self.json({"error": "正在同步千帆结算"}, 409)
+                    return
+                settlement_job.update(month=month, shop=shop, error="")
+                try:
+                    Thread(target=sync_settlement, args=(month, shop), name="xhs-settlement", daemon=True).start()
+                except RuntimeError:
+                    settlement_lock.release()
+                    raise ValueError("暂时无法启动结算同步") from None
+                self.json({"ok": True}, 202)
+            except ValueError as error:
+                self.json({"error": str(error)}, 400)
+
         def add_attachment(self, query, actor, mobile):
             expense = query.get("expense", [""])[0]
             if not 0 < len(expense) <= 300:
@@ -361,6 +420,7 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
 
         def status(self):
             return {"demo": demo, "today": str(now().date()), "configured": bool(settings.qimen) or demo,
+                    "settlement_available": store.has_settlement(),
                     "running": sync.lock.locked(), "interval": settings.interval, "start": str(settings.start),
                     "error": store.local("source_error"), "purchase": demo or settings.cost_file is not None,
                     "purchase_at": store.local("purchase_at"), "purchase_error": store.local("purchase_error"),

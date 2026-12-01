@@ -56,6 +56,7 @@ class Settings:
     invoice_endpoint: str = ""
     invoice_from: date = date(2000, 1, 1)
     invoice_account: str = ""
+    settlement_cost_file: Path | None = None
 
 
 def tax_portal(value):
@@ -89,6 +90,8 @@ def get_settings(path: Path):
     invoice = raw.get("invoices", {})
     invoice_from = date.fromisoformat(invoice.get("from", "2000-01-01"))
     invoice_account = invoice.get("account", "").strip()
+    settlement = raw.get("settlement", {})
+    settlement_file = (path.resolve().parent / settlement["cost_file"]).resolve() if settlement.get("cost_file") else None
     if not date(2000, 1, 1) <= invoice_from <= now().date():
         raise ValueError("发票同步起始日须在 2000 年至今天之间")
     shops = tuple(Shop(str(entry["number"]), str(entry["name"]), int(entry["platform"]))
@@ -99,4 +102,4 @@ def get_settings(path: Path):
         raise ValueError("店铺编号重复")
     return Settings(qimen, first_day, interval, file, cost.get("sheet", ""), cost.get("columns", {}), shops,
                     tax_file, expense_file, expense.get("sheet", ""), tax_portal(tax.get("portal", DEFAULT_TAX_PORTAL)),
-                    invoice.get("endpoint", ""), invoice_from, invoice_account)
+                    invoice.get("endpoint", ""), invoice_from, invoice_account, settlement_file)

@@ -81,6 +81,14 @@ async function loadOverview(offset = 0) {
     const setMoney = (id, value) => { $(id).textContent = value == null ? '—' : currency.format(value / 100); };
     if (!offset) {
       const { metrics, totals } = data;
+      const cash = data.cash;
+      $('mobile-cash').hidden = !cash;
+      if (cash) {
+        $('mobile-cash-period').textContent = `${cash.month} · ${cash.shop.name} · ${cash.verified ? '核对通过' : '待核对'}`;
+        setMoney('mobile-cash-value', cash.actual);
+        if (cash.cash_profit == null) $('mobile-cash-profit').textContent = '待核算';
+        else setMoney('mobile-cash-profit', cash.cash_profit);
+      }
       for (const label of document.querySelectorAll('[data-range-date]')) label.textContent = `${data.start.slice(5)} 至 ${data.end.slice(5)}`;
       setMoney('mobile-profit', metrics.contribution);
       $('mobile-profit-note').textContent = metrics.profit_orders == null ? '等待订单和退款同步'
