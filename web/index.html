@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#112432">
+  <title>miniFMS · 电商财务工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/attachments.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a href="#overview" class="brand" aria-label="miniFMS 经营总览">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span><strong>miniFMS</strong><small>电商财务工作台</small></span>
+    </a>
+    <nav aria-label="主菜单">
+      <a href="#overview" data-page="overview"><span aria-hidden="true">▦</span>经营总览</a>
+      <a href="#records" data-page="records"><span aria-hidden="true">≡</span>账目明细</a>
+      <a href="#expenses" data-page="expenses"><span aria-hidden="true">−</span>经营支出</a>
+      <a href="#tax" data-page="tax"><span aria-hidden="true">¥</span>税务申报</a>
+      <a href="#invoices" data-page="invoices"><span aria-hidden="true">▤</span>发票管理</a>
+      <a href="#sources" data-page="sources"><span aria-hidden="true">↻</span>数据同步</a>
+      <a href="#activity" data-page="activity"><span aria-hidden="true">◷</span>操作日志</a>
+    </nav>
+    <div class="local"><span class="dot"></span> 本地运行 · 中国标准时间</div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <span>工作台 <span class="chevron" aria-hidden="true">/</span> <strong id="crumb">经营总览</strong></span>
+      <div class="top-status" id="top-status" role="status"><span class="dot"></span> 正在读取</div>
+    </header>
+    <div class="workspace">
+      <div id="notice" class="notice" role="status" hidden></div>
+      <header class="page-header">
+        <div>
+          <h1 id="page-title">经营总览</h1>
+          <p id="page-description">查看店铺营业、退款和平台资金。</p>
+        </div>
+        <div class="page-actions">
+          <a class="button secondary" href="/mobile" id="mobile-entry" hidden>手机工作台</a>
+          <a class="button secondary" href="/mobile?view=entry" id="mobile-lan-entry" hidden>手机录入链接</a>
+          <a class="button primary" href="/open-invoicing" id="invoice-open" target="_blank" rel="noopener" hidden>去电子税务局开票 ↗</a>
+          <a class="button secondary download" id="download" href="/api/report.xlsx"><span aria-hidden="true">↓</span> 下载核对表</a>
+          <button type="button" class="button primary" id="expense-create" hidden><span aria-hidden="true">＋</span> 登记支出</button>
+        </div>
+      </header>
+      <div class="filters" id="filters">
+        <div class="segmented" aria-label="时间范围">
+          <button type="button" data-period="14">近 14 天</button>
+          <button type="button" data-period="30">近 30 天</button>
+          <button type="button" data-period="month">本月</button>
+          <button type="button" data-period="quarter">本季度</button>
+        </div>
+        <div class="filter-right">
+          <details id="dates">
+            <summary>选择日期</summary>
+            <form id="date-form">
+              <label>开始日期 <input type="date" name="start" required></label>
+              <label>结束日期 <input type="date" name="end" required></label>
+              <button type="submit" class="button primary">应用</button>
+            </form>
+          </details>
+          <label class="shop-select"><span class="sr-only">店铺</span><select id="shop"><option value="">全部店铺</option></select></label>
+        </div>
+      </div>
+      <p id="range-caption" class="range-caption"></p>
+      <div id="content" aria-busy="true"><p class="empty">正在读取本地数据…</p></div>
+    </div>
+  </main>
+  <dialog id="expense-dialog" aria-labelledby="expense-dialog-title">
+    <form id="expense-form">
+      <header class="section-title"><h2 id="expense-dialog-title">登记支出</h2><button id="expense-close" type="button" class="button secondary">取消</button></header>
+      <p id="expense-form-note" class="tip" hidden>演示登记会保存到演示库。</p>
+      <div class="expense-form-grid">
+        <label class="field-full">摘要 <input name="description" type="text" maxlength="160" placeholder="例如：厂房租金" required autofocus></label>
+        <label>金额（元） <input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="0.00" required></label>
+        <label>费用发生日期 <input name="occurred" type="date" required></label>
+        <label>费用分类 <select name="category" id="expense-entry-category"><option value="">自动分类</option></select></label>
+        <label>收款方 <input name="payee" type="text" maxlength="100" placeholder="选填"></label>
+        <label>付款情况 <select name="payment"><option value="unpaid">未付款</option><option value="paid">有付款记录</option></select></label>
+        <label>凭证编号 <input name="voucher" type="text" maxlength="120" placeholder="选填"></label>
+        <label id="expense-paid-date" hidden>付款日期 <input name="paid_on" type="date"></label>
+        <label id="expense-paid-amount" hidden>已付金额（元） <input name="paid_amount" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="留空表示全额已付"></label>
+      </div>
+      <p id="expense-form-error" class="notice" role="alert" hidden></p>
+      <div id="expense-remove-check" class="confirm-block" hidden>
+        <p>移除后，这笔支出将从统计中扣除。可在操作日志恢复。</p>
+        <button id="expense-remove-cancel" type="button" class="button secondary">返回编辑</button>
+        <button id="expense-remove-confirm" type="button" class="button danger-button">确认移除</button>
+      </div>
+      <footer class="form-actions">
+        <button id="expense-remove" type="button" class="button danger-button" hidden>移到回收站</button>
+        <button id="expense-save" type="submit" class="button primary">保存支出</button>
+        <button id="expense-save-attachment" type="submit" class="button secondary">保存并添加附件</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="attachment-dialog" aria-labelledby="attachment-title">
+    <header class="section-title"><h2 id="attachment-title">支出附件</h2><button id="attachment-close" type="button" class="button secondary">关闭</button></header>
+    <p id="attachment-expense" class="tip"></p>
+    <ul id="attachment-list" class="list"></ul>
+    <form id="attachment-form">
+      <label>文件用途 <select id="attachment-kind"><option value="attachment">附件</option><option value="invoice">发票</option></select></label>
+      <label>选择文件 <input id="attachment-files" type="file" multiple required></label>
+      <button id="attachment-save" type="submit" class="button primary">上传文件</button>
+    </form>
+    <p id="attachment-status" class="tip" role="status"></p>
+  </dialog>
+  <dialog id="audit-dialog" aria-labelledby="audit-title">
+    <header class="section-title"><h2 id="audit-title">操作详情</h2><button type="button" id="audit-close" class="button secondary">关闭</button></header>
+    <p class="tip" id="audit-label"></p>
+    <div id="audit-changes"></div>
+    <p id="audit-error" class="notice" role="alert" hidden></p>
+    <div id="audit-restore-check" class="confirm-block" hidden>
+      <p id="audit-restore-note"></p>
+      <button id="audit-restore-cancel" type="button" class="button secondary">返回详情</button>
+      <button id="audit-restore-confirm" type="button" class="button primary">确认恢复</button>
+    </div>
+    <footer class="form-actions"><button type="button" id="audit-restore" class="button primary">恢复到操作前</button></footer>
+  </dialog>
+</body>
+</html>

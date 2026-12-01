@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f7f6">
+  <title>经营看板 · miniFMS</title>
+  <link rel="stylesheet" href="/mobile.css">
+  <script src="/attachments.js" defer></script>
+  <script src="/mobile.js" defer></script>
+</head>
+<body>
+  <header class="mobile-top"><a href="/#overview" id="desktop-back">miniFMS</a><span id="connection" role="status">正在连接</span></header>
+  <main>
+    <p id="mobile-error" class="mobile-error" role="status" hidden></p>
+    <section id="view-overview" class="mobile-view" aria-labelledby="overview-heading">
+      <div class="view-heading"><div><h1 id="overview-heading">经营看板</h1><p class="range-date" data-range-date>正在读取</p></div>
+        <label class="range-select"><span class="visually-hidden">看板时间范围</span><select data-mobile-range><option value="month">本月</option><option value="30">近 30 天</option></select></label></div>
+      <section class="sales-card" aria-label="订单贡献利润">
+        <span>订单贡献利润</span><strong id="mobile-profit">—</strong>
+        <p id="mobile-profit-note">正在读取</p>
+        <dl class="sales-foot">
+          <div><dt>销售净额</dt><dd id="mobile-sales">—</dd></div>
+          <div><dt>退款金额</dt><dd id="mobile-refund">—</dd></div>
+          <div><dt>付款订单</dt><dd id="mobile-orders">—</dd></div>
+        </dl>
+      </section>
+      <div class="quick-metrics" aria-label="支出摘要"><div><span>经营支出</span><strong id="mobile-incurred">—</strong></div><div><span>待支付</span><strong id="mobile-unpaid">—</strong></div></div>
+      <section class="activity-panel" aria-labelledby="recent-heading"><div class="activity-heading"><h2 id="recent-heading">最近支出</h2><button type="button" class="text-action" data-mobile-view="expenses">查看全部 <span aria-hidden="true">›</span></button></div>
+        <ul class="mobile-list" id="recent-expenses"></ul></section>
+    </section>
+    <section id="view-expenses" class="mobile-view" aria-labelledby="expenses-heading" hidden>
+      <div class="view-heading"><div><h1 id="expenses-heading">经营支出</h1><p class="range-date" data-range-date></p></div>
+        <label class="range-select"><span class="visually-hidden">支出时间范围</span><select data-mobile-range><option value="month">本月</option><option value="30">近 30 天</option></select></label></div>
+      <div class="quick-metrics" aria-label="支出汇总"><div><span>发生费用</span><strong id="mobile-expense-total">—</strong></div><div><span>实际付款</span><strong id="mobile-paid">—</strong></div></div>
+      <section class="activity-panel" aria-labelledby="expense-list-heading"><div class="activity-heading"><h2 id="expense-list-heading">支出明细</h2></div>
+        <ul class="mobile-list" id="all-expenses"></ul><button type="button" class="text-action list-more" id="mobile-more" hidden>加载更多</button></section>
+    </section>
+    <section id="view-entry" class="mobile-view" aria-labelledby="entry-heading" hidden>
+    <div class="view-heading"><div><h1 id="entry-heading">记支出</h1><p class="subtitle">说出用途和金额，识别后自动登记。</p></div></div>
+    <form id="voice-form" class="sheet">
+      <button id="speak" class="speak" type="button" aria-pressed="false" disabled>
+        <span class="mic" aria-hidden="true"></span><span id="speak-label">点一下，说笔支出</span>
+      </button>
+      <p id="voice-help" class="help">授权麦克风后，可直接转成文字。</p>
+      <label class="voice-option"><input id="voice-auto" type="checkbox" checked> 转写完成后自动登记</label>
+      <label for="transcript">支出内容</label>
+      <textarea id="transcript" maxlength="500" rows="3" placeholder="例如：今天买办公用品花了 128 元" required></textarea>
+      <button type="button" id="example" class="example" hidden>试填演示句</button>
+      <button id="record" class="primary" type="submit" disabled>识别并登记</button>
+    </form>
+    <section id="receipt" aria-live="polite" hidden></section>
+    <section id="mobile-attachments" aria-labelledby="mobile-attachments-title" hidden>
+      <h2 id="mobile-attachments-title">添加凭证</h2>
+      <label for="mobile-file-kind">文件用途</label>
+      <select id="mobile-file-kind"><option value="attachment">附件</option><option value="invoice">发票</option></select>
+      <div class="file-actions">
+        <button type="button" id="mobile-photo-button">拍照</button>
+        <button type="button" id="mobile-file-button">选择文件</button>
+      </div>
+      <input id="mobile-photo" type="file" accept="image/*" capture="environment" hidden>
+      <input id="mobile-files" type="file" multiple hidden>
+      <p class="help" id="mobile-file-status" role="status"></p>
+      <ul id="mobile-file-list"></ul>
+    </section>
+    <p class="quiet">没有提到付款时按未付款登记。有多个金额或日期不明确时会提示补充。</p>
+    </section>
+  </main>
+  <nav class="mobile-nav" id="mobile-nav" aria-label="手机工作台" hidden>
+    <button type="button" data-mobile-view="overview"><span class="tab-icon bars" aria-hidden="true"><i></i><i></i><i></i></span>总览</button>
+    <button type="button" data-mobile-view="expenses"><span class="tab-icon ledger" aria-hidden="true"><i></i><i></i></span>支出</button>
+    <button type="button" data-mobile-view="entry"><span class="tab-icon add" aria-hidden="true"></span>记一笔</button>
+  </nav>
+</body>
+</html>

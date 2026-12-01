@@ -1,0 +1,33 @@
+{
+  "profile": {
+    "name": "",
+    "kind": "individual_small_scale",
+    "scope": "domestic_goods_only",
+    "vat_period": "quarter",
+    "income_collection": "accounts",
+    "income_period": "quarter",
+    "city_rate": null,
+    "local_education_rate": null
+  },
+  "quarters": {
+    "2026-Q4": {
+      "through": "",
+      "invoice_reviewed": false,
+      "expenses_reviewed": false,
+      "bank_reconciled": false,
+      "vat": {
+        "verified": false,
+        "eligible_1": null,
+        "waived_1": null,
+        "waived_3": null,
+        "prepaid": null
+      },
+      "income": {
+        "verified": false,
+        "taxable_ytd": null,
+        "other_relief_ytd": null,
+        "prepaid_ytd": null
+      }
+    }
+  }
+}

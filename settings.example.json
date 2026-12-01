@@ -1,0 +1,11 @@
+{
+  "sync_minutes": 30,
+  "purchase": {
+    "file": "",
+    "sheet": "",
+    "columns": {}
+  },
+  "tax": {"file": "", "portal": "https://etax.guangdong.chinatax.gov.cn/"},
+  "expenses": {"file": "", "sheet": ""},
+  "invoices": {"endpoint": "", "from": "2000-01-01", "account": ""}
+}
