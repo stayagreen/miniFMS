@@ -142,7 +142,9 @@ tr:last-child td { border-bottom: 0; }
 .cash-preview h2, .cash-preview p { margin: 0; }
 .cash-preview h2 { font-size: 1rem; }
 .cash-preview p { color: var(--muted); font-size: .82rem; }
-.cash-preview strong { color: #086753; font-size: 1.6rem; font-variant-numeric: tabular-nums; margin-left: auto; }
+.cash-preview div:first-child { flex: 1 1 220px; }
+.cash-preview span { display: block; font-size: .82rem; color: var(--muted); }
+.cash-preview strong { color: #086753; font-size: 1.35rem; font-variant-numeric: tabular-nums; }
 .settlement-controls { justify-content: flex-start; gap: 10px; flex-wrap: wrap; }
 .settlement-controls input, .settlement-controls select { border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; font: inherit; min-height: 36px; background: white; }
 .settlement-columns, .settlement-checks { margin-bottom: 14px; }

@@ -1,11 +1,16 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
 from pathlib import Path
 
-from minifms.settlement import save_snapshot, settlement_report, source_id, summarize, validate_snapshot
+from minifms.config import CHINA
+from minifms.finance import save_activity, sync_calendar
+from minifms.settlement import save_snapshot, settlement_report, source_id, summarize, validate_snapshot, wallet_class
+from minifms.settlement_sync import Scope, SettlementSync
 from minifms.store import Store
-from minifms.xhs_cdp import cash_amount
+from minifms.xhs_cdp import LoginRequired, cash_amount, wallet_label
 
 
 def snapshot():
@@ -77,3 +82,114 @@ class SettlementTest(unittest.TestCase):
         self.assertEqual(cash_amount("—"), 0)
         with self.assertRaises(ValueError):
             cash_amount("¥12.345")
+
+    def test_service_labels_use_wallet_remark_aliases(self):
+        services = ("赔付薯券", "小额打款", "运费宝")
+        self.assertEqual(wallet_label("结算入账", "超期发货消费者赔付P999", services), "赔付薯券")
+        self.assertEqual(wallet_label("结算入账", "商家打款补偿", services), "小额打款")
+        self.assertEqual(wallet_label("结算入账", "订单结算", services), "结算入账")
+        self.assertEqual(wallet_label("提现", "商家打款补偿", services), "提现")
+        self.assertEqual(wallet_class({"kind": "退款", "label": "退款"}), "settlement")
+        self.assertEqual(wallet_class({"kind": "提现", "label": "提现"}), "transfer")
+
+    def test_scheduler_catches_up_and_monthly_result_takes_priority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Local State").touch()
+            store = Store(root / "book.sqlite3")
+            data = snapshot()
+            calls = []
+
+            def collect(_profile, month, *, through=None):
+                calls.append((month, through))
+                if through:
+                    return {**data, "month": month, "through": str(through), "statement": None,
+                            "orders": [], "services": [], "wallet": [], "coverage": [0, 0, 0]}
+                return data
+
+            scope = Scope(56, data["shop"]["id"], root)
+            at = datetime(2026, 8, 2, 6, tzinfo=CHINA)
+            job = SettlementSync(store, scope, collect)
+            job.queue("2026-07")
+            job.run(at)
+            self.assertEqual(calls, [("2026-07", None), ("2026-08", date(2026, 8, 1))])
+            self.assertTrue(settlement_report(store, "2026-07")["check"]["verified"])
+            recent = settlement_report(store, "2026-08")["check"]
+            self.assertFalse(recent["verified"])
+            self.assertEqual(recent["through"], "2026-08-01")
+            SettlementSync(store, scope, collect).run(at)
+            self.assertEqual(len(calls), 2)
+
+    def test_scheduler_retries_and_keeps_other_shop_out_of_the_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Local State").touch()
+            store = Store(root / "book.sqlite3")
+            data = snapshot()
+            calls = []
+
+            def collect(_profile, month, *, through=None):
+                calls.append((month, through))
+                if len(calls) == 1:
+                    raise LoginRequired("请重新登录")
+                return data
+
+            scope = Scope(56, source_id("different-shop"), root)
+            job = SettlementSync(store, scope, collect)
+            job.queue("2026-07")
+            job.run(datetime(2026, 8, 2, 8, tzinfo=CHINA))
+            self.assertTrue(job.status()["login_required"])
+            job.run(datetime(2026, 8, 2, 8, 5, tzinfo=CHINA))
+            self.assertEqual(len(calls), 1)
+            job.run(datetime(2026, 8, 2, 8, 21, tzinfo=CHINA))
+            self.assertEqual(len(calls), 2)
+            self.assertIn("不同", job.status()["error"])
+            self.assertIsNone(settlement_report(store)["check"])
+
+    def test_manual_month_and_day_requests_share_a_persistent_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Local State").touch()
+            store = Store(root / "book.sqlite3")
+            data = snapshot()
+            shop = data["shop"]["id"]
+            scope = Scope(56, shop, root)
+            calls = []
+
+            def collect(_profile, month, *, through=None):
+                calls.append(month)
+                return data
+
+            def dashboard(_store, _scope, _at, _stop, *, refresh):
+                start, end = refresh
+                days = [[f"2026-07-{day:02}", 0, 0, 0, True] for day in range(1, 32)]
+                save_activity(_store, shop, "sales", start, end, days)
+                save_activity(_store, shop, "withdrawn", start, end, [])
+                return {"updated": ["sales", "wallet", "withdrawn"], "errors": []}
+
+            worker = SettlementSync(store, scope, collect, dashboard_sync=dashboard)
+            with ThreadPoolExecutor(max_workers=4) as threads:
+                jobs = list(threads.map(lambda mode: worker.request(
+                    mode, "2026-07-22" if mode == "day" else "2026-07", "测试"), ["day", "month", "day", "month"]))
+            self.assertEqual(len({job["requested_at"] for job in jobs}), 1)
+            self.assertEqual(len(store.activity()["rows"]), 1)
+            restarted = SettlementSync(store, scope, collect, dashboard_sync=dashboard)
+            restarted.run()
+            self.assertEqual(calls, ["2026-07"])
+            self.assertEqual(restarted.manual_jobs()[0]["state"], "done")
+            calendar = sync_calendar(store, "2026-07", restarted.status())
+            self.assertEqual(calendar["complete"], 31)
+            self.assertTrue(calendar["month_verified"])
+
+    def test_monthly_reconciliation_does_not_fill_daily_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "book.sqlite3")
+            data = snapshot()
+            save_snapshot(store, data, "测试")
+            first, last = date(2026, 7, 1), date(2026, 7, 31)
+            save_activity(store, data["shop"]["id"], "sales", first, last, [["2026-07-22", 0, 0, 0, True]])
+            calendar = sync_calendar(store, "2026-07", {})
+            self.assertTrue(calendar["month_verified"])
+            self.assertEqual(calendar["complete"], 0)
+            self.assertEqual(calendar["days"][21]["metrics"]["sales"]["state"], "done")
+            self.assertEqual(calendar["days"][21]["metrics"]["withdrawn"]["state"], "missing")

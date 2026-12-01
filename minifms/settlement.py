@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS settlement_snapshots (
     shop TEXT NOT NULL, month TEXT NOT NULL, saved_at TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (shop, month)
 );
+CREATE TABLE IF NOT EXISTS settlement_previews (
+    platform INTEGER NOT NULL, shop TEXT NOT NULL, month TEXT NOT NULL, saved_at TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (platform, shop, month)
+);
 """
 ORDER_FIELDS = ("order", "occurred", "kind", "gross", "charges", "net")
 SERVICE_FIELDS = ("reference", "order", "occurred", "kind", "net")
@@ -29,12 +33,12 @@ def source_id(value):
     return sha256(value.encode("utf-8")).hexdigest()[:24] if value else ""
 
 
-def month_dates(month):
+def month_dates(month, allow_current=False):
     if not isinstance(month, str) or not re.fullmatch(r"\d{4}-\d{2}", month):
         raise ValueError("请选择有效的结算月份")
     first = date.fromisoformat(month + "-01")
     last = first.replace(day=monthrange(first.year, first.month)[1])
-    if first < date(2026, 4, 1) or last >= now().date():
+    if first < date(2026, 4, 1) or (first > now().date() if allow_current else last >= now().date()):
         raise ValueError("请选择 2026 年 4 月起已结束的结算月份")
     return first, last
 
@@ -54,7 +58,13 @@ def valid_ref(value, required=True):
 def validate_snapshot(data):
     if not isinstance(data, dict):
         raise ValueError("结算采集格式不正确")
-    first, last = month_dates(data.get("month"))
+    provisional = data.get("statement") is None and "through" in data
+    first, last = month_dates(data.get("month"), allow_current=provisional)
+    if provisional:
+        through = date.fromisoformat(data["through"])
+        if not first <= through <= last or through >= now().date():
+            raise ValueError("日采集范围无效")
+        last = through
     shop = data.get("shop")
     if not isinstance(shop, dict) or not valid_ref(shop.get("id")) or not valid_text(shop.get("name")):
         raise ValueError("无法确认采集所属店铺")
@@ -91,13 +101,13 @@ def validate_snapshot(data):
     statement = data.get("statement")
     if not isinstance(sales, list) or len(sales) != 4 or any(not checked_int(n, True) for n in sales):
         raise ValueError("支付与退款汇总字段不正确")
-    if (not isinstance(statement, list) or len(statement) != 4
-            or any(not checked_int(n, i != 2) for i, n in enumerate(statement))):
+    if not provisional and (not isinstance(statement, list) or len(statement) != 4
+                            or any(not checked_int(n, i != 2) for i, n in enumerate(statement))):
         raise ValueError("平台月度汇总字段不正确")
 
 
 def wallet_class(item):
-    if item["kind"] == "结算入账":
+    if item["kind"] in ORDER_KINDS:
         return "settlement"
     if item["kind"] in TRANSFER_KINDS or (
             item["kind"] in {"转入", "转出"} and item["label"] in TRANSFER_LABELS):
@@ -152,7 +162,7 @@ def summarize(data):
     linked = sum(value for (order, _, _), value in (service_keys & wallet_fees).items() if order)
     services_ok = linked == len(services) and sum(wallet_fees.values()) == len(services)
     expected_net = order_net + service_net
-    statement_in, statement_out, statement_net, statement_count = data["statement"]
+    statement_in, statement_out, statement_net, statement_count = data["statement"] or (None,) * 4
     expected_in = sum(max(0, row["net"]) for row in (*orders, *services))
     expected_out = sum(max(0, -row["net"]) for row in (*orders, *services))
     statement_ok = (statement_in == expected_in and statement_out == expected_out
@@ -173,7 +183,8 @@ def summarize(data):
             remaining[key] -= 1
     return {
         "actual": actual, "calculated": expected_net, "gap": actual - expected_net,
-        "statement_net": statement_net, "statement_gap": expected_net - statement_net,
+        "statement_net": statement_net, "statement_gap": expected_net - statement_net if statement_net is not None else None,
+        "through": data.get("through"),
         "verified": all(check["ready"] for check in checks), "checks": checks,
         "sales": dict(zip(("order_count", "paid", "refund_by_date", "refund_of_paid"), data["sales"])),
         "order_groups": groups, "service_groups": fees, "service_links": linked,
@@ -202,6 +213,31 @@ def save_snapshot(store, data, actor):
     return computed
 
 
+def save_preview(store, platform, data, actor):
+    validate_snapshot(data)
+    if data["statement"] is not None:
+        raise ValueError("日采集不应包含平台月单")
+    computed = summarize(data)
+    differences = [check["name"] for check in computed["checks"]
+                   if not check["ready"] and check["name"] != "平台月度汇总核对"]
+    if differences:
+        raise ValueError("日采集待核对（" + "、".join(differences) + "），已保留上次记录")
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    key = (platform, data["shop"]["id"], data["month"])
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute("SELECT data FROM settlement_previews WHERE platform=? AND shop=? AND month=?", key).fetchone()
+        if previous and json.loads(previous["data"])["through"] > data["through"]:
+            return computed
+        db.execute("""INSERT INTO settlement_previews VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(platform,shop,month) DO UPDATE SET saved_at=excluded.saved_at,data=excluded.data""",
+                   (*key, now().isoformat(timespec="seconds"), payload))
+        if not previous or previous["data"] != payload:
+            store.audit(db, actor, "sync", "settlement", f"{key[1]}:{key[2]}",
+                        f"{data['shop']['name']} · 余额动账已更新至 {data['through']}")
+    return computed
+
+
 def verified_costs(path, month, shop):
     if not path:
         return None
@@ -223,21 +259,32 @@ def verified_costs(path, month, shop):
 
 def settlement_report(store, month="", shop="", cost_file=None, include_rows=True):
     if month:
-        month_dates(month)
+        month_dates(month, allow_current=True)
     if not valid_ref(shop, required=False):
         raise ValueError("结算店铺标识无效")
     with store.connect() as db:
-        options = [dict(row) for row in db.execute("""SELECT shop AS id, month, json_extract(data,'$.shop.name') AS name
-            FROM settlement_snapshots ORDER BY month DESC, saved_at DESC, shop""")]
+        source = """WITH periods AS (
+            SELECT shop, month, saved_at, data, 1 AS priority FROM settlement_snapshots
+            UNION ALL SELECT shop, month, saved_at, data, 0 FROM settlement_previews WHERE platform=56
+        )"""
+        options = [dict(row) for row in db.execute(source + """
+            SELECT DISTINCT shop AS id, month, json_extract(data,'$.shop.name') AS name FROM periods ORDER BY month DESC, shop""")]
         if not month:
             month = next((entry["month"] for entry in options if not shop or entry["id"] == shop), "")
-        record = db.execute("""SELECT saved_at,data FROM settlement_snapshots
-            WHERE month=? AND (?='' OR shop=?) ORDER BY saved_at DESC, shop LIMIT 1""", (month, shop, shop)).fetchone()
+        record = db.execute(source + """ SELECT shop,saved_at,data FROM periods
+            WHERE month=? AND (?='' OR shop=?) ORDER BY priority DESC, saved_at DESC, shop LIMIT 1""",
+                            (month, shop, shop)).fetchone()
+        preview = db.execute("""SELECT saved_at,data FROM settlement_previews
+            WHERE platform=56 AND shop=? AND month=?""", (record["shop"], month)).fetchone() if record else None
     response = {"month": month, "options": options, "check": None}
     if not record:
         return response
     data = json.loads(record["data"])
     result = summarize(data)
+    if preview and not result["verified"] and not result["through"]:
+        record = preview
+        data = json.loads(record["data"])
+        result = summarize(data)
     if not include_rows:
         for key in ("orders", "services", "wallet"):
             result.pop(key)

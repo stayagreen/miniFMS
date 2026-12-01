@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
-from threading import Lock, Thread
+from threading import Thread
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .attachments import MAX_ATTACHMENT_SIZE, attachment_values, receipt_attachment_key
@@ -22,9 +22,12 @@ from .config import ROOT, Settings, get_settings, now
 from .demo import seed, seed_expenses
 from .expenses import CATEGORIES, UNCATEGORIZED, manual_expense
 from .export import expense_template, workbook_bytes
+from .finance import demo_finance_report, finance_dates, finance_report, sync_calendar
+from .finance_sync import sync_finance
 from .invoices import InvoiceSource, invoice_page
 from .qimen import QimenClient, SourceError
-from .settlement import month_dates, save_snapshot, settlement_report, valid_ref
+from .settlement import settlement_report
+from .settlement_sync import Scope, SettlementSync
 from .store import LISTS, Store, bounds, rows
 from .sync import Sync
 from .tax import quarter_for, workbench
@@ -40,9 +43,12 @@ STATIC = {
     "/mobile.css": ("mobile.css", "text/css; charset=utf-8"),
     "/mobile.js": ("mobile.js", "text/javascript; charset=utf-8"),
     "/attachments.js": ("attachments.js", "text/javascript; charset=utf-8"),
+    "/finance.js": ("finance.js", "text/javascript; charset=utf-8"),
+    "/finance.css": ("finance.css", "text/css; charset=utf-8"),
+    "/sync-center.js": ("sync-center.js", "text/javascript; charset=utf-8"),
 }
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-MOBILE_STATIC = {"/mobile", "/mobile.css", "/mobile.js", "/attachments.js"}
+MOBILE_STATIC = {"/mobile", "/mobile.css", "/mobile.js", "/attachments.js", "/finance.js", "/finance.css", "/sync-center.js"}
 DESKTOP_VIEWS = {"overview": "经营总览", "records": "账目明细", "expenses": "经营支出", "tax": "税务申报",
                  "sources": "数据同步", "invoices": "发票管理", "activity": "操作日志", "settlement": "结算核对"}
 MOBILE_VIEWS = {"overview": "经营看板", "expenses": "支出浏览", "entry": "记支出"}
@@ -67,27 +73,12 @@ def selected_quarter(query):
 
 
 def request_handler(store, settings, sync, demo, assistant=None, mobile_host=None, mobile_token=None, mobile_link=None,
-                    mobile_accounts=None, desktop_user=None):
+                    mobile_accounts=None, desktop_user=None, settlement_sync=None):
     accounts = mobile_accounts or {}
     attachment_secret = token_urlsafe(24)
     desktop_actor = desktop_user or f"本机 · {getuser()}"
-    settlement_lock = Lock()
-    settlement_job = {"month": "", "shop": "", "error": ""}
-    xhs_profile = store.path.parent / "xhs-browser"
-
-    def sync_settlement(month, shop):
-        try:
-            captured = collect_xhs(xhs_profile, month)
-            if shop and captured["shop"]["id"] != shop:
-                raise ValueError("千帆当前登录的店铺与选定店铺不同")
-            save_snapshot(store, captured, desktop_actor + " · 千帆 CDP")
-        except ValueError as error:
-            settlement_job["error"] = str(error)
-        except (sqlite3.Error, OSError):
-            logging.exception("保存千帆结算失败")
-            settlement_job["error"] = "本地结算记录无法保存，请重试"
-        finally:
-            settlement_lock.release()
+    def settlement_status():
+        return settlement_sync.status() if settlement_sync else {"enabled": False}
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, content, media_type, status=200, filename=None, inline=False):
@@ -146,7 +137,7 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 return
             url = urlsplit(self.path)
             path = "/mobile" if mobile_host and url.path == "/" else url.path
-            if mobile_host and path not in MOBILE_STATIC | {"/api/mobile/status", "/api/mobile/overview"}:
+            if mobile_host and path not in MOBILE_STATIC | {"/api/mobile/status", "/api/mobile/overview", "/api/finance", "/api/sync"}:
                 self.json({"error": "手机入口未开放此页面"}, 404)
                 return
             try:
@@ -159,6 +150,30 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                     self.json({"url": mobile_link})
                 elif url.path == "/api/status":
                     self.json(self.status())
+                elif path == "/api/finance":
+                    if mobile_host and not self.mobile_identity()[1]:
+                        self.json({"error": "这个链接仅用于登记支出"}, 403)
+                        return
+                    query = parse_qs(url.query)
+                    start, end = finance_dates(query, now().date())
+                    detail = query.get("detail", [""])[0]
+                    offset = page_offset(query)
+                    if demo:
+                        self.json(demo_finance_report(store, start, end, detail, offset))
+                    else:
+                        self.json(finance_report(store, start, end, detail=detail, offset=offset))
+                elif path == "/api/sync":
+                    if mobile_host and not self.mobile_identity()[1]:
+                        self.json({"error": "这个链接仅用于登记支出"}, 403)
+                        return
+                    query = parse_qs(url.query)
+                    month = query.get("month", [""])[0]
+                    status = settlement_status()
+                    jobs = settlement_sync.manual_jobs() if settlement_sync else []
+                    current = {"status": status, "today": str(now().date()), "jobs": jobs}
+                    if month:
+                        current["calendar"] = sync_calendar(store, month, status, demo)
+                    self.json(current)
                 elif url.path == "/api/dashboard":
                     self.json(store.dashboard(*period(parse_qs(url.query))))
                 elif path == "/api/settlement":
@@ -166,7 +181,7 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                     summary = query.get("summary", ["0"])[0] == "1"
                     result = settlement_report(store, query.get("month", [""])[0], query.get("shop", [""])[0],
                                                settings.settlement_cost_file, include_rows=not summary)
-                    self.json({**result, "job": {**settlement_job, "running": settlement_lock.locked()}})
+                    self.json({**result, "job": settlement_status()})
                 elif url.path == "/api/expenses":
                     query = parse_qs(url.query)
                     start, end, _ = period(query)
@@ -244,7 +259,8 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 self.json({"error": "请使用电脑端生成的手机链接"}, 401)
                 return
             if path.endswith("/status"):
-                self.json({"demo": demo, "opencode": bool(assistant), "today": str(now().date()), "browse": browse})
+                self.json({"demo": demo, "opencode": bool(assistant), "today": str(now().date()), "browse": browse,
+                           "finance_home": demo or store.has_settlement() or not settings.qimen})
                 return
             if not browse:
                 self.json({"error": "这个链接仅用于登记支出"}, 403)
@@ -267,7 +283,7 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
             recent = [{key: item[key] for key in ("description", "category", "occurred", "amount",
                        "paid_on", "paid_amount", "attachment_count")} for item in expenses["rows"]]
             cash = settlement_report(store, cost_file=settings.settlement_cost_file, include_rows=False)["check"]
-            cash = {key: cash[key] for key in ("shop", "month", "actual", "cash_profit", "verified")} if cash else None
+            cash = {key: cash[key] for key in ("shop", "month", "actual", "cash_profit", "verified", "through", "saved_at")} if cash else None
             self.json({"start": str(start), "end": str(end), "metrics": metrics, "totals": expenses["totals"],
                        "expenses": recent, "more": expenses["more"], "cash": cash})
 
@@ -280,15 +296,18 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 return
             url = urlsplit(self.path)
             path = url.path
-            mobile_paths = {"/api/mobile/expense", "/api/mobile/attachment", "/api/mobile/activity"}
+            mobile_paths = {"/api/mobile/expense", "/api/mobile/attachment", "/api/mobile/activity", "/api/sync"}
             desktop_paths = {"/api/expenses", "/api/expenses/delete", "/api/expense-attachments", "/api/activity",
-                             "/api/activity/restore", "/api/settlement/sync", "/api/settlement/browser"}
+                             "/api/activity/restore", "/api/settlement/browser"}
             if path not in (mobile_paths if mobile_host else mobile_paths | desktop_paths):
                 self.json({"error": "页面不存在"}, 404)
                 return
             actor, browse = self.mobile_identity() if path in mobile_paths else (desktop_actor, False)
             if not actor:
                 self.json({"error": "请使用电脑端生成的手机录入链接"}, 401)
+                return
+            if path == "/api/sync" and not browse:
+                self.json({"error": "这个链接仅用于登记支出"}, 403)
                 return
             if path in {"/api/mobile/attachment", "/api/expense-attachments"}:
                 self.add_attachment(parse_qs(url.query), actor, mobile=path == "/api/mobile/attachment")
@@ -303,8 +322,23 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 data = json.loads(self.rfile.read(size).decode("utf-8"))
                 if not isinstance(data, dict):
                     raise ValueError
-                if path in {"/api/settlement/sync", "/api/settlement/browser"}:
-                    self.manage_settlement(path, data)
+                if path == "/api/sync":
+                    if not settlement_sync:
+                        self.json({"error": "请在正式工作台同步千帆"}, 403)
+                        return
+                    mode, target = data.get("mode"), data.get("target", "")
+                    if not isinstance(mode, str) or not isinstance(target, str):
+                        self.json({"error": "请选择有效的同步范围"}, 400)
+                        return
+                    try:
+                        job = settlement_sync.request(mode, target, actor if mobile_host else desktop_actor)
+                    except ValueError as error:
+                        self.json({"error": str(error)}, 400)
+                    else:
+                        self.json({"job": job}, 202)
+                    return
+                if path == "/api/settlement/browser":
+                    self.manage_settlement()
                     return
                 if path == "/api/mobile/expense":
                     result = book_spoken_expense(store, assistant, data, actor)
@@ -356,33 +390,20 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 logging.exception("登记支出失败")
                 self.json({"error": "暂时无法保存，请重试"}, 500)
 
-        def manage_settlement(self, path, data):
-            if demo:
-                self.json({"error": "请在正式工作台采集店铺结算"}, 403)
+        def manage_settlement(self):
+            if not settlement_sync:
+                self.json({"error": "请在正式工作台连接千帆"}, 403)
                 return
             try:
-                if path.endswith("/browser"):
-                    open_xhs_browser(xhs_profile)
-                    self.record("open", "settlement", "", "打开千帆专用浏览器")
-                    self.json({"ok": True})
-                    return
-                month = data.get("month")
-                month_dates(month)
-                shop = data.get("shop", "")
-                if not valid_ref(shop, required=False):
-                    raise ValueError("结算店铺标识无效")
-                if not settlement_lock.acquire(blocking=False):
+                if settlement_sync.lock.locked():
                     self.json({"error": "正在同步千帆结算"}, 409)
                     return
-                settlement_job.update(month=month, shop=shop, error="")
-                try:
-                    Thread(target=sync_settlement, args=(month, shop), name="xhs-settlement", daemon=True).start()
-                except RuntimeError:
-                    settlement_lock.release()
-                    raise ValueError("暂时无法启动结算同步") from None
-                self.json({"ok": True}, 202)
-            except ValueError as error:
-                self.json({"error": str(error)}, 400)
+                open_xhs_browser(settlement_sync.scope.profile)
+                settlement_sync.login_opened()
+                self.record("open", "settlement", "", "打开千帆专用浏览器")
+                self.json({"ok": True})
+            except (ValueError, OSError):
+                self.json({"error": "暂时无法打开千帆专用浏览器"}, 400)
 
         def add_attachment(self, query, actor, mobile):
             expense = query.get("expense", [""])[0]
@@ -421,6 +442,7 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
         def status(self):
             return {"demo": demo, "today": str(now().date()), "configured": bool(settings.qimen) or demo,
                     "settlement_available": store.has_settlement(),
+                    "settlement_job": settlement_status(),
                     "running": sync.lock.locked(), "interval": settings.interval, "start": str(settings.start),
                     "error": store.local("source_error"), "purchase": demo or settings.cost_file is not None,
                     "purchase_at": store.local("purchase_at"), "purchase_error": store.local("purchase_error"),
@@ -449,6 +471,7 @@ def main():
     parser.add_argument("--demo", action="store_true", help="查看独立的演示数据")
     parser.add_argument("--open", action="store_true", help="启动后在默认浏览器中打开工作台")
     parser.add_argument("--runtime", type=Path, default=ROOT / "runtime")
+    parser.add_argument("--settlement-backfill", action="append", default=[], metavar="YYYY-MM", help="将历史月单加入后台补采队列")
     parser.add_argument("--mobile-host", help="手机录入监听的本机局域网 IPv4 地址")
     parser.add_argument("--mobile-port", type=int, default=2444)
     parser.add_argument("--mobile-cert", type=Path, help="手机信任的 HTTPS 证书")
@@ -468,6 +491,10 @@ def main():
         invoices = (InvoiceSource(settings.invoice_endpoint, settings.invoice_from, invoice_token, settings.invoice_account)
                     if settings.invoice_endpoint and invoice_token else None)
         sync = Sync(store, settings, QimenClient(settings.qimen) if settings.qimen else None, invoices)
+        prior = settlement_report(store, include_rows=False)["check"] if not args.demo else None
+        shop = prior["shop"]["id"] if prior and not store.local("settlement:56:default:start") else ""
+        scope = Scope(56, shop, store.path.parent / "xhs-browser")
+        settlement_sync = None if args.demo else SettlementSync(store, scope, collect_xhs, dashboard_sync=sync_finance)
         assistant = None if args.demo else OpenCode.from_environment(args.runtime / "opencode-work")
         with ExitStack() as servers:
             link = None
@@ -485,16 +512,18 @@ def main():
                     raise ValueError("手机用户名须填写不同且不超过 60 字的姓名")
                 accounts = {token_urlsafe(24): name for name in names}
                 mobile = servers.enter_context(ThreadingHTTPServer((str(address), args.mobile_port),
-                    request_handler(store, settings, sync, args.demo, assistant, str(address), token, mobile_accounts=accounts)))
+                    request_handler(store, settings, sync, args.demo, assistant, str(address), token,
+                                    mobile_accounts=accounts, settlement_sync=settlement_sync)))
                 mobile.socket = tls.wrap_socket(mobile.socket, server_side=True)
                 link = f"https://{address}:{mobile.server_port}/mobile#token={token}"
             server = servers.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port),
-                request_handler(store, settings, sync, args.demo, assistant, mobile_link=link)))
+                request_handler(store, settings, sync, args.demo, assistant, mobile_link=link, settlement_sync=settlement_sync)))
             if args.demo:
                 seed(store)
                 seed_expenses(store)
             else:
                 sync.start()
+                settlement_sync.start(args.settlement_backfill)
             url = f"http://127.0.0.1:{server.server_port}"
             print(f"miniFMS {'演示' if args.demo else '本地工作台'}  {url}", flush=True)
             if link:
@@ -510,6 +539,8 @@ def main():
                 pass
             finally:
                 sync.close()
+                if settlement_sync:
+                    settlement_sync.close()
                 if link:
                     mobile.shutdown()
     except (ValueError, OSError) as error:

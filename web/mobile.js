@@ -11,6 +11,7 @@ const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: '
 const integer = new Intl.NumberFormat('zh-CN');
 let mobileView = '', mobileRange = '30', mobileOffset = 0, overviewRequest = 0;
 let browseEnabled = false;
+let financeHome;
 
 const fragment = new URLSearchParams(location.hash.slice(1));
 let token = fragment.get('token') || '';
@@ -84,7 +85,8 @@ async function loadOverview(offset = 0) {
       const cash = data.cash;
       $('mobile-cash').hidden = !cash;
       if (cash) {
-        $('mobile-cash-period').textContent = `${cash.month} · ${cash.shop.name} · ${cash.verified ? '核对通过' : '待核对'}`;
+        const period = cash.verified ? '月度已核对' : cash.through ? `余额动账截至 ${cash.through}` : '月度待核对';
+        $('mobile-cash-period').textContent = `${cash.month} · ${cash.shop.name} · ${period} · 更新于 ${cash.saved_at.slice(0, 16).replace('T', ' ')}`;
         setMoney('mobile-cash-value', cash.actual);
         if (cash.cash_profit == null) $('mobile-cash-profit').textContent = '待核算';
         else setMoney('mobile-cash-profit', cash.cash_profit);
@@ -128,7 +130,13 @@ function showMobileView(view, refresh = false) {
     window.scrollTo(0, 0);
     json('/api/mobile/activity', { view }).catch(() => {});
   }
-  if ((previous !== view || refresh) && view !== 'entry') loadOverview();
+  if ((previous !== view || refresh) && view !== 'entry') {
+    if (view === 'overview' && financeHome) {
+      financeHome.refresh();
+      financeHome.refreshSync();
+    }
+    else loadOverview();
+  }
 }
 
 for (const button of document.querySelectorAll('[data-mobile-view]')) {
@@ -145,7 +153,10 @@ for (const select of document.querySelectorAll('[data-mobile-range]')) {
 }
 $('mobile-more').addEventListener('click', () => loadOverview(mobileOffset + 50));
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && browseEnabled && mobileView !== 'entry') loadOverview();
+  if (!document.hidden && browseEnabled && mobileView !== 'entry') {
+    if (mobileView === 'overview' && financeHome) financeHome.refresh();
+    else loadOverview();
+  }
 });
 
 function output(title, detail, state, amount, note) {
@@ -312,6 +323,15 @@ json('/api/mobile/status').then((state) => {
   record.disabled = speak.disabled = false;
   $('connection').textContent = state.demo ? '演示数据' : '已连接';
   $('mobile-nav').hidden = !browseEnabled;
+  if (browseEnabled && state.finance_home) {
+    const root = $('mobile-finance-home');
+    root.hidden = false;
+    $('mobile-legacy-home').hidden = true;
+    $('legacy-range').hidden = true;
+    $('view-overview').querySelector('.range-select').hidden = true;
+    financeHome = FinanceHome.mount(root, json, (detail) => json('/api/mobile/activity', { view: 'overview', detail }).catch(() => {}),
+      { submit: state.demo ? null : json, mobile: true });
+  }
   showMobileView(browseEnabled && new URLSearchParams(location.search).get('view') !== 'entry' ? 'overview' : 'entry');
   $('example').hidden = !state.demo;
   if (!Recognition || !window.isSecureContext) speechHelp.textContent = '可以使用手机键盘上的麦克风听写。';

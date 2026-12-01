@@ -6,7 +6,10 @@
   <meta name="theme-color" content="#112432">
   <title>miniFMS · 电商财务工作台</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/finance.css">
   <script src="/attachments.js" defer></script>
+  <script src="/finance.js" defer></script>
+  <script src="/sync-center.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -67,6 +70,8 @@
         </div>
       </div>
       <p id="range-caption" class="range-caption"></p>
+      <section id="finance-home" aria-label="经营首页" hidden></section>
+      <section id="sync-calendar-root" aria-label="小红书数据同步" hidden></section>
       <div id="content" aria-busy="true"><p class="empty">正在读取本地数据…</p></div>
     </div>
   </main>

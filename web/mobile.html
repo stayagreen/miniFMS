@@ -6,7 +6,10 @@
   <meta name="theme-color" content="#f4f7f6">
   <title>经营看板 · miniFMS</title>
   <link rel="stylesheet" href="/mobile.css">
+  <link rel="stylesheet" href="/finance.css">
   <script src="/attachments.js" defer></script>
+  <script src="/finance.js" defer></script>
+  <script src="/sync-center.js" defer></script>
   <script src="/mobile.js" defer></script>
 </head>
 <body>
@@ -14,8 +17,10 @@
   <main>
     <p id="mobile-error" class="mobile-error" role="status" hidden></p>
     <section id="view-overview" class="mobile-view" aria-labelledby="overview-heading">
-      <div class="view-heading"><div><h1 id="overview-heading">经营看板</h1><p class="range-date" data-range-date>正在读取</p></div>
+      <div class="view-heading"><div><h1 id="overview-heading">经营看板</h1><p class="range-date" id="legacy-range" data-range-date>正在读取</p></div>
         <label class="range-select"><span class="visually-hidden">看板时间范围</span><select data-mobile-range><option value="month">本月</option><option value="30">近 30 天</option></select></label></div>
+      <section id="mobile-finance-home" aria-label="经营首页" hidden></section>
+      <div id="mobile-legacy-home">
       <section class="mobile-cash" id="mobile-cash" aria-label="平台结算到账" hidden>
         <p id="mobile-cash-period"></p><div><span>店铺实际净到账</span><strong id="mobile-cash-value">—</strong></div>
         <div><span>到账口径经营净额</span><strong id="mobile-cash-profit">待核算</strong></div>
@@ -32,6 +37,7 @@
       <div class="quick-metrics" aria-label="支出摘要"><div><span>经营支出</span><strong id="mobile-incurred">—</strong></div><div><span>待支付</span><strong id="mobile-unpaid">—</strong></div></div>
       <section class="activity-panel" aria-labelledby="recent-heading"><div class="activity-heading"><h2 id="recent-heading">最近支出</h2><button type="button" class="text-action" data-mobile-view="expenses">查看全部 <span aria-hidden="true">›</span></button></div>
         <ul class="mobile-list" id="recent-expenses"></ul></section>
+      </div>
     </section>
     <section id="view-expenses" class="mobile-view" aria-labelledby="expenses-heading" hidden>
       <div class="view-heading"><div><h1 id="expenses-heading">经营支出</h1><p class="range-date" data-range-date></p></div>
