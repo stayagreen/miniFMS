@@ -78,6 +78,8 @@ class SettlementSync:
                    "state": "queued", "requested_at": stamp.isoformat(), "message": "已加入同步队列"}
             self.store.note(db, name, json.dumps(job, ensure_ascii=False))
             caption = "立即同步" if key == "latest" else f"补采 {target}"
+            if self.scope.platform == 1:
+                caption = f"淘宝 · {caption}"
             self.store.audit(db, actor, "sync", "settlement", key, caption)
         self.wake.set()
         return job

@@ -4,8 +4,10 @@ from datetime import date
 from pathlib import Path
 
 from minifms.finance import finance_dates, finance_report, save_activity
+from minifms.finance_overview import all_platforms_report
 from minifms.settlement import save_snapshot, source_id
 from minifms.store import Store
+from minifms.taobao import save_feed
 
 
 class FinanceOverviewTests(unittest.TestCase):
@@ -46,3 +48,25 @@ class FinanceOverviewTests(unittest.TestCase):
             month = finance_report(store, date(2026, 7, 1), date(2026, 7, 31))
             self.assertEqual(month["metrics"]["sales"]["value"], 10_000)
             self.assertEqual(month["metrics"]["sales"]["missing"], 0)
+
+            first, last = date(2026, 7, 15), date(2026, 7, 16)
+            tb_rows = [dict(occurred=f"2026-07-15T11:{minute:02d}:00", name="订单实收", amount=100,
+                            reference=f"tb-{minute}") for minute in range(35)]
+            with store.connect() as db:
+                store.note(db, "taobao:identity", '{"id":"test-tb","name":"测试店","platform":1}')
+                save_feed(db, "test-tb", "sales", first, first, tb_rows, "2026-07-17T08:00:00")
+            combined = all_platforms_report(store, first, last, "sales")
+            self.assertEqual(combined["metrics"]["sales"]["value"], 9000)
+            self.assertIsNone(combined["metrics"]["net"]["value"])
+            self.assertTrue(combined["metrics"]["net"]["reconciliation_pending"])
+            self.assertEqual(combined["metrics"]["net"]["components"][0]["value"], 5300)
+            self.assertEqual(combined["metrics"]["sales"]["missing"], 1)
+            self.assertIsNone(combined["days"][1]["sales"])
+            self.assertTrue(combined["more"])
+            self.assertEqual(len(combined["entries"]), 30)
+            next_page = all_platforms_report(store, first, last, "sales", offset=30)
+            self.assertEqual([row["platform"] for row in next_page["entries"]], ["淘宝"] * 5 + ["小红书"])
+            self.assertFalse(next_page["more"])
+            combined_month = all_platforms_report(store, date(2026, 7, 1), date(2026, 7, 31))
+            self.assertEqual(combined_month["metrics"]["sales"]["value"], 13_500)
+            self.assertEqual(combined_month["metrics"]["sales"]["missing_platforms"], ["淘宝"])

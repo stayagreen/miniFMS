@@ -39,10 +39,12 @@ const auditDialog = $('#audit-dialog');
 const activityActions = { view: '浏览', open: '打开入口', create: '登记支出', edit: '编辑支出', delete: '移到回收站',
   restore: '恢复', upload: '上传附件', preview: '预览附件', download: '下载', sync: '自动同步', review: '待补充' };
 let expenseDraft, expenseFlash = '', attachmentExpense, attachmentBusy = false;
-let currentStatus, currentReport, currentRecords, currentTax, currentExpenses, currentActivity, currentInvoices, currentSettlement;
+let currentStatus, currentReport, currentRecords, currentTax, currentExpenses, currentActivity, currentInvoices, currentSettlement, currentTaobaoSettlement;
 let requestId = 0, chartObserver, auditSelection, auditFlash = '', mobileLanLink;
 let settlementMonth = '', settlementShop = null, settlementKind = 'wallet', settlementOffset = 0, settlementAction = '', settlementError = '';
 let settlementOrder = '', settlementOrderHash = '';
+let settlementPlatform = 'all', settlementFeeCategory = '', settlementFeeOffset = 0, settlementDepositOffset = 0;
+let settlementDepositPaging = false;
 let financeHome, syncCalendar;
 
 function esc(value) {
@@ -114,9 +116,21 @@ async function load({ quiet = false } = {}) {
     const expenseCall = ['expenses', 'overview'].includes(selection.page) ? json(`/api/expenses?${expenseQuery}`) : null;
     const auditCall = selection.page === 'activity' ? json(`/api/activity?offset=${selection.offset}`) : null;
     const invoiceCall = selection.page === 'invoices' ? json(`/api/invoices?${expenseQuery}&offset=${selection.offset}`) : null;
-    const settlementQuery = new URLSearchParams(selection.page === 'overview' ? { summary: 1 } : { month: settlementMonth, shop: settlementShop || '' });
-    const settlementCall = ['overview', 'settlement'].includes(selection.page) ? json(`/api/settlement?${settlementQuery}`) : null;
-    const [report, records, tax, expenses, activity, invoices, settlement] = await Promise.all([reportCall, recordsCall, taxCall, expenseCall, auditCall, invoiceCall, settlementCall]);
+    const openingSettlement = selection.page === 'settlement';
+    if (openingSettlement && !settlementMonth) {
+      const previous = dateOffset(status.today.slice(0, 7) + '-01', -1).slice(0, 7);
+      settlementMonth = previous < '2026-04' ? status.today.slice(0, 7) : previous;
+    }
+    const settlementQuery = new URLSearchParams(selection.page === 'overview' ? { summary: 1 }
+      : { month: settlementMonth, shop: settlementShop || '', summary: settlementPlatform === 'all' ? 1 : 0 });
+    const settlementCall = selection.page === 'overview' || (openingSettlement && settlementPlatform !== '1')
+      ? json(`/api/settlement?${settlementQuery}`) : null;
+    const taobaoQuery = new URLSearchParams({ month: settlementMonth, fee: settlementFeeCategory, fee_offset: settlementFeeOffset,
+      deposit_offset: settlementDepositOffset });
+    const taobaoCall = openingSettlement && settlementPlatform !== '56' ? json(`/api/taobao/reconciliation?${taobaoQuery}`)
+      .catch((error) => ({ error: error.message })) : null;
+    const [report, records, tax, expenses, activity, invoices, settlement, taobaoSettlement] = await Promise.all(
+      [reportCall, recordsCall, taxCall, expenseCall, auditCall, invoiceCall, settlementCall, taobaoCall]);
     if (id !== requestId) return;
     currentStatus = status;
     currentReport = report;
@@ -126,6 +140,7 @@ async function load({ quiet = false } = {}) {
     currentActivity = activity;
     currentInvoices = invoices;
     currentSettlement = settlement;
+    currentTaobaoSettlement = taobaoSettlement;
     $('#range-caption').textContent = `${start} 至 ${end}`;
     for (const field of $('#date-form').querySelectorAll('input')) {
       field.value = field.name === 'start' ? start : end;
@@ -163,12 +178,12 @@ function drawPage() {
   const page = selection.page;
   const status = currentStatus;
   const financeRoot = $('#finance-home');
-  const showFinance = page === 'overview' && (status.demo || status.settlement_available || !status.configured);
+  const showFinance = page === 'overview' && (status.demo || status.settlement_available || status.taobao_available || !status.configured);
   const financeWasVisible = !financeRoot.hidden;
   financeRoot.hidden = !showFinance;
   const calendarRoot = $('#sync-calendar-root');
   const calendarWasVisible = !calendarRoot.hidden;
-  calendarRoot.hidden = page !== 'sources' || (!status.demo && !status.settlement_job?.enabled);
+  calendarRoot.hidden = page !== 'sources' || (!status.demo && !status.settlement_job?.enabled && !status.taobao_job?.enabled);
   content.hidden = showFinance;
   const problem = currentReport.feeds.some((feed) => feed.last_error) || status.error;
   $('#crumb').textContent = names[page];
@@ -183,7 +198,7 @@ function drawPage() {
   top.dataset.tone = status.demo ? 'quiet' : problem || settlement.login_required ? 'warning'
     : status.configured || settlement.enabled ? 'ok' : 'quiet';
   const label = status.demo ? '演示数据' : settlement.login_required ? '千帆等待登录' : problem ? '同步有异常'
-    : status.running || settlement.running ? '正在同步' : status.configured || settlement.enabled ? '自动同步已开启' : '等待平台授权';
+    : status.running || settlement.running || status.taobao_running ? '正在同步' : status.configured || settlement.enabled ? '自动同步已开启' : '等待平台授权';
   top.innerHTML = `<span class="dot"></span>${label}`;
   const shopFilter = page === 'overview' || page === 'records';
   const filters = shopFilter || page === 'expenses' || page === 'invoices';
@@ -573,6 +588,13 @@ attachmentForm.addEventListener('submit', async (event) => {
 
 function sourcesPage() {
   const status = currentStatus;
+  const taobao = status.taobao_job;
+  const latest = taobao?.last_manual;
+  const metricNames = { sales: '营业额', refunds: '退款金额', net: '货款净到账', withdrawn: '提现成功' };
+  const taobaoState = taobao?.running ? `正在同步 ${taobao.target}`
+    : taobao?.login_required ? '等待登录千牛' : taobao?.message || '每日自动同步，月单发布后核对';
+  const taobaoResult = [latest?.target, latest?.message,
+    latest?.missing?.length ? `待补齐 ${latest.missing.map((kind) => metricNames[kind]).join('、')}` : ''].filter(Boolean).join(' · ');
   const groups = sourceGroups();
   const syncSections = groups.map((group) => `<section class="panel"><div class="section-title">
       <h2>${esc(platformNames[group.platform])} · ${esc(group.name)}</h2></div>
@@ -583,9 +605,16 @@ function sourcesPage() {
           ${feed?.last_error ? `<small class="source-error">${esc(feed.last_error)}</small>` : ''}</div>
           <span class="chip ${feed?.last_error ? 'warning' : feed?.through ? '' : 'quiet'}">${feed?.through ? `完整至 ${esc(feed.through)}` : '待同步'}</span></div>`;
       }).join('')}</section>`).join('');
-  content.innerHTML = `<p class="sources-intro">${status.configured ? `程序每 ${status.interval} 分钟同步一次，启动后自动补采。` : '平台取数需要配置已授权的连接。'}</p>
+  content.innerHTML = `<p class="sources-intro">${status.settlement_job?.enabled || taobao?.enabled
+    ? '查看各平台的同步状态与本地数据来源。' : status.configured
+    ? `程序每 ${status.interval} 分钟同步一次，启动后自动补采。` : '平台取数需要配置已授权的连接。'}</p>
     <div class="columns warehouse">${status.settlement_job?.enabled ? `<section class="panel"><h2>小红书 · 千帆自动同步</h2>
       ${settlementSyncNotice(status.settlement_job)}<p class="tip"><a href="#settlement">查看结算核对 →</a></p></section>` : ''}
+    ${taobao?.enabled ? `<section class="panel"><h2>淘宝 · 千牛自动同步</h2>
+      <p class="tip" role="status">${esc(taobaoState)} · ${taobao.last_success
+        ? `最近成功 ${esc(displayTime(taobao.last_success))}` : '等待首次后台同步'}</p>
+      ${taobaoResult ? `<p class="tip">${esc(taobaoResult)}</p>` : ''}
+      <p class="tip"><a href="?platform=1#sources">查看淘宝同步日历 →</a></p></section>` : ''}
     ${syncSections}
     <section class="panel"><h2>本地采购表</h2><p class="tip">${status.purchase_at ? `最近成功读取 ${esc(displayTime(status.purchase_at))}`
       : status.purchase ? '等待程序读取采购表。' : '可从启动配置指定现用的采购 Excel。'}</p></section>
@@ -772,20 +801,111 @@ function settlementSyncNotice(job) {
     ${job.login_required ? `<button type="button" class="button secondary" data-settlement-action="browser"${settlementAction || job.running ? ' disabled' : ''}>登录千帆</button>` : ''}`;
 }
 
+function settlementLine(label, value) {
+  return `<li><span>${esc(label)}</span><strong>${money(value)}</strong></li>`;
+}
+
+function taobaoDailyExpenses(data) {
+  const [general, logistics] = data.daily_expenses;
+  const status = !general.days ? '待同步' : general.days < data.month_days ? '部分日期已采集'
+    : data.expense_state === 'available' || data.expense_state === 'empty' ? '可与月账单复核' : '已采集 · 待月账单复核';
+  return `<section class="panel"><div class="section-title"><h2>支出日账单</h2><span class="chip quiet">${status}</span></div>
+    <ul class="list">${settlementLine('结算通用账单扣费', general.charge)}${settlementLine('结算通用账单退费', general.refund)}
+      ${settlementLine('物流费用通用账单金额', logistics.amount)}</ul>
+    <p class="tip">结算通用 ${general.days}/${data.month_days} 天 · 物流费用 ${logistics.days}/${data.month_days} 天</p>
+    ${general.groups.length ? `<div class="table-wrap"><table aria-label="日账单费用分类"><thead><tr><th>费用类型</th><th>扣费</th><th>退费</th><th>日月差额</th></tr></thead>
+      <tbody>${general.groups.map(row => `<tr><td>${esc(row.name)}</td><td>${money(row.charge)}</td><td>${money(row.refund)}</td>
+        <td>${row.charge_gap == null ? '待复核' : `扣费 ${money(row.charge_gap)} · 退费 ${money(row.refund_gap)}`}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${data.daily_expenses.filter(source => source.days).map(source => `<details class="settlement-detail"><summary>按日查看${esc(source.label)}</summary>
+      <div class="table-wrap"><table aria-label="${esc(source.label)}按日查看"><thead><tr><th>日期</th>${source.logistics ? '<th>账单金额</th>' : '<th>扣费</th><th>退费</th>'}</tr></thead>
+      <tbody>${source.daily.map(row => `<tr><td>${esc(row.date)}</td>${source.logistics ? `<td>${money(row.amount)}</td>` : `<td>${money(row.charge)}</td><td>${money(row.refund)}</td>`}</tr>`).join('')}</tbody></table></div></details>`).join('')}
+  </section>`;
+}
+
+function taobaoDeposit(data) {
+  const deposit = data.deposit;
+  const labels = { compensation: '平台赔付', refund: '售后退款出账', transfer: '资金划转', unclassified: '待归类' };
+  const rows = deposit.entries.map(row => `<tr><td>${esc(displayTime(row.occurred))}</td><td>${esc(row.name)}</td>
+    <td>${esc(row.linked_refund ? '已关联退款' : labels[row.classification])}</td><td>${money(row.amount)}</td><td>${money(row.balance)}</td>
+    <td>${row.order_label ? '…' + esc(row.order_label) : '—'}</td></tr>`).join('');
+  return `<section class="panel"><div class="section-title"><h2>保证金流水</h2><span class="chip quiet">${deposit.days ? `${deposit.count} 笔` : '待同步'}</span></div>
+    <ul class="list">${settlementLine('赔付支出', deposit.compensation)}${settlementLine('赔付退回', deposit.compensation_returns)}
+      ${settlementLine('售后出账', deposit.refunds)}${settlementLine('其中已关联退款成功记录', deposit.matched_refunds)}
+      ${settlementLine('充值划入', deposit.recharge)}${settlementLine('退回等划出', deposit.returned)}
+      ${deposit.unclassified_out ? settlementLine('待归类支出', deposit.unclassified_out) : ''}
+      ${settlementLine('最后一笔流水后余额', deposit.closing)}</ul>
+    <p class="tip">已采 ${deposit.days}/${data.month_days} 天。售后出账与退款成功记录关联，退款金额只计一次。</p>
+    ${rows ? `<details class="settlement-detail"${settlementDepositPaging ? ' open' : ''}><summary>查看保证金逐笔明细</summary><div class="table-wrap"><table aria-label="保证金逐笔明细">
+      <thead><tr><th>完成时间</th><th>原因</th><th>分类</th><th>收支</th><th>余额</th><th>订单尾号</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${settlementDepositOffset || deposit.more ? `<div class="pager"><button type="button" class="button secondary" data-settlement-deposit-step="-30"${settlementDepositOffset ? '' : ' disabled'}>上一页</button><button type="button" class="button secondary" data-settlement-deposit-step="30"${deposit.more ? '' : ' disabled'}>下一页</button></div>` : ''}</details>` : ''}</section>`;
+}
+
+function taobaoSettlementPage(data) {
+  if (!data || data.error) return `<p class="panel empty" role="status">${esc(data?.error || '暂未取得淘宝结算数据')}</p>`;
+  const fees = data.fees;
+  const expenseState = { empty: '已确认无支出', pending: '支出账单待确认', error: '支出账单查询失败' };
+  const balance = data.account;
+  const summary = [['期初余额', balance.opening], ['本月入账', balance.income], ['本月扣款', balance.expense],
+    ['本月提现成功（单列）', balance.withdrawn], ['期末余额', balance.closing], ['余额差额', balance.gap]];
+  const selected = fees.groups.find((row) => row.name === settlementFeeCategory);
+  const rows = fees.entries.map((row) => `<tr><td>${esc(row.name)}</td><td>${row.direction === 'refund' ? '退费' : '扣费'}</td>
+    <td>${esc(row.bill_day || row.bill_month)}</td><td>${esc(row.channel || '—')}</td><td>${esc(displayTime(row.posted_at))}</td><td>${money(row.amount)}</td>
+    <td>${row.matched ? `已匹配 · ${esc(row.match_basis)}` : '待核对'}${row.reference ? ` · …${esc(row.reference)}` : ''}</td></tr>`).join('');
+  return `<p class="range-caption">${esc(data.shop || '淘宝')} · ${esc(data.month)}</p>
+    <div class="columns settlement-columns">
+      <section class="panel"><div class="section-title"><h2>余额核对</h2><span class="chip quiet">聚合结算账户</span></div>
+        <p class="tip">${esc(data.message)}</p><ul class="list">${summary.map(([label, value]) => settlementLine(label, value)).join('')}</ul>
+        <p class="tip">每日流水 ${data.movement_days}/${data.month_days} 天 · 提现记录 ${balance.withdrawal_days}/${data.month_days} 天</p></section>
+      <section class="panel"><div class="section-title"><h2>费用核对</h2><span class="chip quiet">${esc(expenseState[data.expense_state] || fees.label)}</span></div>
+        <ul class="list">${settlementLine('账单扣费', fees.charge)}${settlementLine('账单退费', fees.refund)}
+          ${settlementLine('已匹配扣费', fees.matched_charge)}${settlementLine('已匹配退费', fees.matched_refund)}
+          ${settlementLine('待核对扣费', fees.pending_charge)}${settlementLine('待核对退费', fees.pending_refund)}</ul>
+        ${fees.message ? `<p class="tip">${esc(fees.message)}</p>` : ''}</section>
+    </div>
+    <div class="columns settlement-columns">${taobaoDailyExpenses(data)}${taobaoDeposit(data)}</div>
+    ${fees.groups.length ? `<section class="panel"><div class="section-title"><h2>费用明细</h2></div>
+      <div class="table-wrap"><table aria-label="淘宝费用分类"><thead><tr><th scope="col">费用类型</th><th scope="col">扣费</th><th scope="col">退费</th><th scope="col">核对状态</th></tr></thead>
+      <tbody>${fees.groups.map(row => `<tr><td><button type="button" class="button secondary" data-settlement-fee="${esc(row.name)}" aria-pressed="${row.name === settlementFeeCategory}">${esc(row.name)}</button></td>
+        <td>${money(row.charge)}</td><td>${money(row.refund)}</td><td>${esc(row.label)}</td></tr>`).join('')}</tbody></table></div>
+      ${selected ? `<h3>${esc(selected.name)}</h3>${rows ? `<div class="table-wrap"><table aria-label="费用逐笔核对"><thead><tr><th scope="col">费用</th><th scope="col">方向</th><th scope="col">账单日期</th><th scope="col">支付渠道</th><th scope="col">实际扣款或退费时间</th><th scope="col">金额</th><th scope="col">核对状态</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="tip">暂未取得可查看的逐笔明细。</p>'}
+        ${settlementFeeOffset || fees.more ? `<div class="pager"><button type="button" class="button secondary" data-settlement-fee-step="-30"${settlementFeeOffset ? '' : ' disabled'}>上一页</button><button type="button" class="button secondary" data-settlement-fee-step="30"${fees.more ? '' : ' disabled'}>下一页</button></div>` : ''}` : ''}</section>` : ''}
+    <section class="panel"><div class="section-title"><h2>货款与账户差额</h2></div>
+      <ul class="list">${settlementLine('货款净到账', data.goods)}${settlementLine('聚合账户经营动账', data.operating)}${settlementLine('口径差额', data.scope_gap)}</ul>
+      <p class="tip">其他结算渠道待核对。<a href="?platform=1#sources">查看同步日历和待归类流水</a></p></section>`;
+}
+
 function settlementPage() {
   const data = currentSettlement;
-  const item = data.check;
+  const item = data?.check;
+  const taobao = currentTaobaoSettlement;
   const latestMonth = currentStatus.today.slice(0, 7);
-  const chosenMonth = settlementMonth || data.month || latestMonth;
+  const chosenMonth = settlementMonth || data?.month || latestMonth;
   settlementMonth = chosenMonth;
   settlementShop ??= item?.shop.id || '';
-  const shops = new Map(data.options.map((entry) => [entry.id, entry.name]));
+  const shops = new Map((data?.options || []).map((entry) => [entry.id, entry.name]));
   const shopOptions = [...shops].map(([id, name]) =>
     `<option value="${esc(id)}"${id === settlementShop ? ' selected' : ''}>${esc(name)}</option>`).join('');
   const controls = `<div class="filters settlement-controls">
+    <div class="segmented" aria-label="结算平台">${[['all', '全平台'], ['56', '小红书'], ['1', '淘宝']].map(([key, label]) =>
+      `<button type="button" data-settlement-platform="${key}" aria-pressed="${settlementPlatform === key}">${label}</button>`).join('')}</div>
     <label>结算月份 <input id="settlement-month" type="month" value="${esc(chosenMonth)}" min="2026-04" max="${latestMonth}"></label>
-    ${shops.size > 1 ? `<label class="shop-select">店铺 <select id="settlement-shop"><option value="">当前千帆店铺</option>${shopOptions}</select></label>` : ''}
+    ${settlementPlatform === '56' && shops.size > 1 ? `<label class="shop-select">店铺 <select id="settlement-shop"><option value="">当前千帆店铺</option>${shopOptions}</select></label>` : ''}
     </div>`;
+  if (settlementPlatform === 'all') {
+    content.innerHTML = `${controls}<div class="columns settlement-columns">
+      <section class="panel"><div class="section-title"><h2>小红书</h2><span class="chip quiet">${item ? settlementLabel(item) : '暂无结算记录'}</span></div>
+        <ul class="list">${settlementLine('结算净到账', item?.actual)}${settlementLine('余额差额', item?.gap)}</ul>
+        <button class="button secondary" data-settlement-platform="56">查看小红书核对</button></section>
+      <section class="panel"><div class="section-title"><h2>淘宝</h2><span class="chip quiet">${taobao?.state === 'matched' ? '聚合账户已对平' : '聚合账户待核对'}</span></div>
+        <ul class="list">${settlementLine('货款净到账', taobao?.goods)}${settlementLine('聚合账户余额差额', taobao?.balance_gap)}</ul>
+        <button class="button secondary" data-settlement-platform="1">查看淘宝核对</button></section>
+      </div><p class="tip">全平台实际净到账待核对。淘宝各结算渠道仍需核实。</p>`;
+    return;
+  }
+  if (settlementPlatform === '1') {
+    content.innerHTML = controls + taobaoSettlementPage(taobao);
+    return;
+  }
   const notice = settlementSyncNotice(data.job) + (settlementError ? `<p class="notice" role="status">${esc(settlementError)}</p>` : '');
   if (!item) {
     content.innerHTML = `${controls}${notice}<section class="panel"><p class="empty">这个月还没有结算记录。</p></section>`;
@@ -929,7 +1049,26 @@ content.addEventListener('click', (event) => {
     return;
   }
   if (selection.page === 'settlement') {
-    if (target.dataset.settlementKind) {
+    if (target.dataset.settlementPlatform) {
+      if (target.dataset.settlementPlatform !== settlementPlatform) {
+        settlementPlatform = target.dataset.settlementPlatform;
+        settlementFeeOffset = 0;
+        settlementDepositOffset = 0;
+        settlementDepositPaging = false;
+        load();
+      }
+    } else if (target.dataset.settlementFee) {
+      settlementFeeCategory = settlementFeeCategory === target.dataset.settlementFee ? '' : target.dataset.settlementFee;
+      settlementFeeOffset = 0;
+      load();
+    } else if (target.dataset.settlementFeeStep) {
+      settlementFeeOffset += Number(target.dataset.settlementFeeStep);
+      load();
+    } else if (target.dataset.settlementDepositStep) {
+      settlementDepositOffset += Number(target.dataset.settlementDepositStep);
+      settlementDepositPaging = true;
+      load();
+    } else if (target.dataset.settlementKind) {
       settlementKind = target.dataset.settlementKind;
       settlementOffset = 0;
       settlementPage();
@@ -970,6 +1109,10 @@ content.addEventListener('change', (event) => {
     if (event.target.id === 'settlement-month') settlementMonth = event.target.value;
     else settlementShop = event.target.value;
     settlementOffset = 0;
+    settlementFeeCategory = '';
+    settlementFeeOffset = 0;
+    settlementDepositOffset = 0;
+    settlementDepositPaging = false;
     settlementError = '';
     load();
     return;

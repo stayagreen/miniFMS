@@ -102,7 +102,7 @@ def order_entries(db, shop, metric, start, end):
     return grouped
 
 
-def finance_report(store, start, end, shop="", detail="", offset=0):
+def finance_report(store, start, end, shop="", detail="", offset=0, limit=30):
     if detail and detail not in METRICS:
         raise ValueError("未知经营指标")
     if not valid_ref(shop, required=False):
@@ -220,11 +220,12 @@ def finance_report(store, start, end, shop="", detail="", offset=0):
                     missing = [key for key in missing if not key.startswith(month)]
                     covered_by_month += len(missing_in_month)
         metrics[kind] = dict(value=total if available or covered_by_month else None,
-                             missing=len(missing), through=max((key for key in days if key not in missing), default=None),
+                             missing=len(missing), missing_dates=missing,
+                             through=max((key for key in days if key not in missing), default=None),
                              partial=days.get(today_iso, {}).get(kind) is not None)
     if detail and metrics[detail]["value"] is None:
         entries = []
-    entries.sort(key=lambda row: row["occurred"], reverse=True)
+    entries.sort(key=lambda row: row["occurred"].replace("T", " ", 1), reverse=True)
     return dict(start=str(start), end=str(end), today=today_iso, shop=identity, metrics=metrics,
                 days=[dict(date=key, **values) for key, values in days.items()],
                 balance=balances.get(str(end)), synced_at=max(saved.values(), default=""),
@@ -232,17 +233,18 @@ def finance_report(store, start, end, shop="", detail="", offset=0):
                 and start.day == 1 and end == month_dates(month_names[0])[1],
                 detail_basis={"sales": "来自千帆支付日报。", "refunds": "来自千帆退款成功日报。原订单关联在有逐单凭证时显示。",
                               "net": "含实际退款冲回和扣费。", "withdrawn": "平台已确认提现成功。"}.get(detail, ""),
-                entries=entries[offset:offset + 30], more=len(entries) > offset + 30)
+                entries=entries[offset:offset + limit], more=len(entries) > offset + limit)
 
 
-def sync_calendar(store, month, status, demo=False):
+def sync_calendar(store, month, status, demo=False, *, report_loader=None, platform=56):
     today = now().date()
     month = month or today.strftime("%Y-%m")
     first, last = month_dates(month, allow_current=True)
     end = min(last, today)
-    report = (demo_finance_report if demo else finance_report)(store, first, end)
+    report = report_loader(first, end) if report_loader else (
+        demo_finance_report if demo else finance_report)(store, first, end)
     shop = report["shop"]
-    saved = json.loads(store.local(f"finance:{shop['id']}:issues", "{}")) if shop and not demo else {}
+    saved = json.loads(store.local(f"finance:{shop['id']}:issues", "{}")) if shop and not demo and platform == 56 else {}
     sources = {"sales": {"sales", "today"}, "refunds": {"sales", "today"}, "net": {"wallet"},
                "withdrawn": {"withdrawn"}}
     calendar = []
@@ -255,7 +257,7 @@ def sync_calendar(store, month, status, demo=False):
             if row[metric] is not None:
                 state, message = ("partial", "已取得今天的数据，还会更新") if day == str(today) else ("done", "已同步")
             elif status.get("login_required") or (issue and issue["login_required"]):
-                state, message = "error", "请在电脑端登录千帆"
+                state, message = "error", "请在电脑端登录" + ("千牛" if platform == 1 else "千帆")
             elif issue and issue["waiting"]:
                 state, message = "waiting", issue["message"]
             elif issue and issue["attempts"] >= 2:

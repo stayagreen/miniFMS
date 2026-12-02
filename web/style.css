@@ -148,6 +148,9 @@ tr:last-child td { border-bottom: 0; }
 .settlement-controls { justify-content: flex-start; gap: 10px; flex-wrap: wrap; }
 .settlement-controls input, .settlement-controls select { border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; font: inherit; min-height: 36px; background: white; }
 .settlement-columns, .settlement-checks { margin-bottom: 14px; }
+.settlement-detail { margin-top: 10px; }
+.settlement-detail summary { cursor: pointer; }
+.settlement-detail[open] summary { margin-bottom: 8px; }
 .settlement-columns li strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .settlement-total { font-weight: 700; color: var(--accent); }
 .settlement-tabs { width: max-content; max-width: 100%; margin-bottom: 11px; }

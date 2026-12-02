@@ -74,7 +74,7 @@ class LoginRequired(ValueError):
     pass
 
 
-def open_browser(profile, background=False):
+def open_browser(profile, background=False, *, home=ORIGIN + "/app-system/home"):
     paths = (("Google", "Chrome", "Application", "chrome.exe"),
              ("Microsoft", "Edge", "Application", "msedge.exe"))
     roots = [Path(os.environ[key]) for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if os.environ.get(key)]
@@ -82,7 +82,7 @@ def open_browser(profile, background=False):
     if executable is None:
         raise ValueError("本机未找到 Chrome 或 Edge")
     profile.mkdir(parents=True, exist_ok=True)
-    args = ["--headless", "--disable-gpu", "about:blank"] if background else ["--new-window", ORIGIN + "/app-system/home"]
+    args = ["--headless", "--disable-gpu", "about:blank"] if background else ["--new-window", home]
     return subprocess.Popen([str(executable), f"--user-data-dir={profile.resolve()}", "--remote-debugging-port=0",
                              "--remote-debugging-address=127.0.0.1", "--no-first-run", *args],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -419,18 +419,18 @@ def collect_wallet_recent(page, first, today):
 
 
 @contextmanager
-def open_page(profile):
+def open_page(profile, *, label="千帆", login_host="customer.xiaohongshu.com"):
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError:
-        raise ValueError("请安装项目依赖后再同步千帆") from None
+        raise ValueError(f"请安装项目依赖后再同步{label}") from None
     process = None
     browser = None
     page = None
     port = running_port(profile)
     if port is None:
         if not (profile / "Local State").exists():
-            raise LoginRequired("请打开千帆专用浏览器并登录店铺")
+            raise LoginRequired(f"请打开{label}专用浏览器并登录店铺")
         process = open_browser(profile, background=True)
         for _ in range(24):
             port = running_port(profile)
@@ -440,19 +440,19 @@ def open_page(profile):
         if port is None:
             if process.poll() is None:
                 process.terminate()
-            raise ValueError("千帆专用浏览器暂未就绪，将自动重试")
+            raise ValueError(f"{label}专用浏览器暂未就绪，将自动重试")
     with sync_playwright() as playwright:
         try:
             browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=5000)
             if not browser.contexts:
-                raise ValueError("千帆浏览器未就绪")
+                raise ValueError(f"{label}浏览器未就绪")
             page = browser.contexts[0].new_page()
             page.set_default_timeout(8000)
             yield page
         except Error as error:
-            if page and (urlsplit(page.url).hostname == "customer.xiaohongshu.com" or "/login" in urlsplit(page.url).path):
-                raise LoginRequired("千帆登录已失效，请在专用浏览器重新登录") from None
-            raise ValueError(f"千帆页面读取不完整（{error.message.splitlines()[0][:130]}），将自动重试") from None
+            if page and (urlsplit(page.url).hostname == login_host or "/login" in urlsplit(page.url).path):
+                raise LoginRequired(f"{label}登录已失效，请在专用浏览器重新登录") from None
+            raise ValueError(f"{label}页面读取不完整，将自动重试") from None
         finally:
             if page and not page.is_closed():
                 page.close()

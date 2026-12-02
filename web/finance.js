@@ -12,11 +12,17 @@
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
   const shortDay = (value) => value.slice(5).replace('-', '/');
   const time = (value) => value.slice(0, 16).replace('T', ' ');
+  function metricLabel(key) {
+    if (key === 'aggregate_net') return '聚合账户净动账';
+    if (key === 'net') return { all: '实际净到账', '1': '货款净到账' }[SyncCenter.platform()] || names.net[0];
+    return names[key][0];
+  }
 
   function mount(root, request, audit, { submit, mobile = false } = {}) {
     root.classList.add('finance-home');
     root.innerHTML = `
       <div class="finance-periods" aria-label="时间范围">
+        ${submit ? SyncCenter.platformSelector() : ''}
         ${Object.entries(choices).map(([key, label]) => `<button type="button" data-finance-range="${key}" aria-pressed="${key === 'week'}">${label}</button>`).join('')}
       </div>
       <form class="finance-dates" hidden>
@@ -31,10 +37,11 @@
       <p class="finance-error" role="status" hidden></p>
       <div class="finance-cards" aria-label="经营指标">
         ${Object.entries(names).map(([key, [title, note]]) => `<button type="button" class="finance-card" data-finance-metric="${key}" aria-pressed="${key === 'sales'}">
-          <span>${title}</span><strong>—</strong><small>${note}</small><small class="finance-coverage"></small>
+          <span>${title}</span><strong>—</strong><small data-metric-note>${note}</small><small class="finance-coverage"></small>
         </button>`).join('')}
       </div>
-      <div class="finance-balance"><span>期末店铺余额 <strong data-finance-balance>—</strong></span>
+      <div class="finance-balance"><span><span data-finance-balance-label>期末店铺余额</span> <strong data-finance-balance>—</strong></span>
+        <span data-finance-other-balance hidden><span></span> <strong>—</strong></span>
         <span>本月经营利润 <strong>待核算</strong></span></div>
       <section class="finance-panel" aria-label="经营趋势">
         <div class="finance-section"><h2 data-finance-chart-title>每日营业额</h2><small>金额（元）</small></div>
@@ -49,7 +56,7 @@
       </details>`;
     const find = (selector) => root.querySelector(selector);
     const form = find('form');
-    const detail = find('details');
+    const detail = find('.finance-details');
     const state = { range: 'week', start: '', end: '', metric: 'sales', segment: null, summary: null };
     let summaryVersion = 0;
     let detailVersion = 0;
@@ -59,7 +66,7 @@
     });
 
     function query(selection = state) {
-      return new URLSearchParams({ range: selection.range, ...(selection.range === 'custom'
+      return new URLSearchParams({ range: selection.range, platform: SyncCenter.platform(), ...(selection.range === 'custom'
         ? { start: selection.start, end: selection.end } : {}) });
     }
 
@@ -75,7 +82,7 @@
       for (const button of root.querySelectorAll('[data-finance-metric]')) {
         button.setAttribute('aria-pressed', String(button.dataset.financeMetric === key));
       }
-      log(names[key][0] + '明细');
+      log(metricLabel(key) + '明细');
       renderTrend();
       showDetail();
     }
@@ -91,6 +98,11 @@
       const area = find('[data-finance-trend]');
       area.replaceChildren();
       if (!state.summary) return;
+      if (state.summary.metrics[state.metric].reconciliation_pending) {
+        find('[data-finance-chart-title]').textContent = metricLabel(state.metric);
+        find('[data-finance-chart-note]').textContent = chartHelp();
+        return;
+      }
       const daily = state.summary.days;
       const step = Math.max(1, Math.ceil(daily.length / 7));
       const groups = [];
@@ -98,9 +110,10 @@
         const days = daily.slice(index, index + step);
         const values = days.map((day) => day[state.metric]).filter((value) => value != null);
         groups.push({ start: days[0].date, end: days.at(-1).date,
-          total: values.length ? values.reduce((sum, value) => sum + value, 0) : null, missing: days.length - values.length });
+          total: values.length ? values.reduce((sum, value) => sum + value, 0) : null,
+          incomplete: days.some((day) => day[state.metric] == null || day.incomplete?.includes(state.metric)) });
       }
-      find('[data-finance-chart-title]').textContent = (step === 1 ? '每日' : '分段') + names[state.metric][0];
+      find('[data-finance-chart-title]').textContent = (step === 1 ? '每日' : '分段') + metricLabel(state.metric);
       const max = Math.max(0, ...groups.map((group) => group.total ?? 0));
       const min = Math.min(0, ...groups.map((group) => group.total ?? 0));
       const scale = max - min || 1;
@@ -112,13 +125,14 @@
         button.type = 'button';
         button.className = 'finance-point';
         const dates = group.start === group.end ? shortDay(group.start) : shortDay(group.start) + ' 至 ' + shortDay(group.end);
-        const display = group.total == null ? '待同步' : (group.missing ? '已同步 ' : '') + money(group.total);
-        button.setAttribute('aria-label', `${dates} ${names[state.metric][0]} ${display}`);
+        const display = group.total == null ? '待同步' : (group.incomplete ? '已同步 ' : '') + money(group.total);
+        button.setAttribute('aria-label', `${dates} ${metricLabel(state.metric)} ${display}`);
         button.title = dates + ' · ' + display;
         button.setAttribute('aria-pressed', String(state.segment?.start === group.start));
         button.innerHTML = `<span class="finance-positive"><i></i></span><span class="finance-negative"><i></i></span>
           <small>${shortDay(group.end)}</small>`;
         button.classList.toggle('finance-point-missing', group.total == null);
+        button.classList.toggle('finance-point-partial', group.incomplete && group.total != null);
         if (group.total) {
           const bar = button.querySelector(group.total > 0 ? '.finance-positive i' : '.finance-negative i');
           bar.style.height = `${100 * Math.abs(group.total / (group.total > 0 ? max : min))}%`;
@@ -129,7 +143,7 @@
           for (const node of area.querySelectorAll('button')) node.setAttribute('aria-pressed', 'false');
           button.setAttribute('aria-pressed', String(!active));
           find('[data-finance-chart-note]').textContent = active ? chartHelp() : `${dates} · ${display}`;
-          log(`${names[state.metric][0]} · ${dates}`);
+          log(`${metricLabel(state.metric)} · ${dates}`);
           showDetail();
         });
         area.append(button);
@@ -138,7 +152,11 @@
     }
 
     function chartHelp() {
-      return state.summary?.days.some((day) => day[state.metric] != null) ? '点日期查看该时段明细' : '所选区间暂未取得日数据';
+      if (state.summary?.metrics[state.metric].reconciliation_pending) return '等待淘宝费用与资金流水核对，可查看已取得的平台明细';
+      const days = state.summary?.days || [];
+      if (!days.some((day) => day[state.metric] != null)) return '所选区间暂未取得日数据';
+      return days.some((day) => day.incomplete?.includes(state.metric))
+        ? '浅色为部分平台数据，点日期查看明细' : '点日期查看该时段明细';
     }
 
     async function loadDetail(append = false) {
@@ -149,7 +167,7 @@
       if (!append) offset = 0;
       params.set('detail', metric);
       params.set('offset', offset);
-      find('[data-finance-detail-title]').textContent = names[metric][0] + '明细';
+      find('[data-finance-detail-title]').textContent = metricLabel(metric) + '明细';
       find('[data-finance-detail-range]').textContent = `${shortDay(params.get('start'))} 至 ${shortDay(params.get('end'))}`;
       const rows = find('[data-finance-rows]');
       const message = find('[data-finance-detail-message]');
@@ -163,13 +181,16 @@
         const report = await request('/api/finance?' + params);
         if (version !== detailVersion) return;
         const items = report.entries.map((item) => `<li><div><strong>${escape(item.name)}</strong>
-          <small>${escape(time(item.occurred))}${item.order ? ' · 关联订单 …' + escape(item.order.slice(-8)) : ''}
+          <small>${item.platform ? escape(item.platform) + ' · ' : ''}${escape(time(item.occurred))}${item.order ? ' · 关联订单 …' + escape(item.order_label || item.order.slice(-8)) : ''}
           ${item.order_date ? ' · 原订单支付日 ' + escape(item.order_date) : ''}${item.count == null ? '' : ' · ' + escape(item.count) + ' 笔'}</small>
+          ${item.chain ? '<small>' + Object.entries(item.chain).map(([kind, amount]) => escape(metricLabel(kind)) + ' ' + money(amount)).join(' · ') + '</small>' : ''}
+          ${item.income == null ? '' : `<small>账单收入 ${money(item.income)} · 账单退款 ${money(item.refund)}</small>`}
           </div><strong>${money(item.amount)}</strong></li>`).join('');
         rows.insertAdjacentHTML('beforeend', items);
         offset += report.entries.length;
         more.hidden = !report.more;
-        message.textContent = offset ? (report.metrics[metric].missing ? '仅显示已同步的日期。' :
+        message.textContent = report.metrics[metric].reconciliation_pending ? report.detail_basis :
+          offset ? (report.metrics[metric].missing ? '仅显示已同步的日期。' :
           report.detail_basis || '') : report.metrics[metric].value ? '已取到汇总，逐项记录待同步。'
           : report.metrics[metric].missing ? '这个时段的数据待同步。' : '这个时段没有记录。';
       } catch (issue) {
@@ -192,19 +213,40 @@
           button.setAttribute('aria-pressed', String(button.dataset.financeRange === state.range));
         }
         for (const button of root.querySelectorAll('[data-finance-metric]')) {
-          const metric = data.metrics[button.dataset.financeMetric];
-          button.querySelector('strong').textContent = money(metric.value);
-          button.querySelector('.finance-coverage').textContent = metric.value == null ? '待同步' :
-            metric.missing ? `已同步合计 · 缺 ${metric.missing} 天` : metric.partial ? '含今日已同步数据' : '';
+          const key = button.dataset.financeMetric;
+          const metric = data.metrics[key];
+          button.querySelector('span').textContent = metricLabel(key);
+          button.querySelector('[data-metric-note]').textContent = key === 'net'
+            ? metric.reconciliation_pending ? metric.components.map((part) => part.label + ' ' + money(part.value)).join(' · ')
+              : data.shop?.platform === 1 ? '货款日账单已扣账单退款' : names.net[1]
+            : key === 'refunds' && metric.posted_value != null
+              ? `${names[key][1]} · 淘宝聚合账户已入账退款 ${money(metric.posted_value)}（${metric.posted_days}/${metric.posted_total_days} 天）`
+              : names[key][1];
+          button.querySelector('strong').textContent = metric.reconciliation_pending ? '待核对' : money(metric.value);
+          const coverage = [];
+          if (metric.limited) coverage.push(metric.limited_note || '仅已覆盖渠道');
+          if (metric.missing) coverage.push(`缺 ${metric.missing} 天${metric.missing_platforms?.length
+            ? '（' + metric.missing_platforms.join('、') + '）' : ''}`);
+          button.querySelector('.finance-coverage').textContent = metric.reconciliation_pending ? '淘宝平台费用待核对' : metric.value == null ? (key === 'refunds' ? '退款成功金额待核实' : '待同步') :
+            coverage.join(' · ') || (metric.partial ? '含今日已同步数据' : '');
         }
         find('[data-finance-caption]').textContent = `${data.shop?.name || '小红书'} · ${data.start} 至 ${data.end}${data.month_verified ? ' · 月度已核对' : ''}`;
         find('[data-finance-synced]').textContent = data.synced_at ? '更新于 ' + time(data.synced_at) : '';
-        find('[data-finance-balance]').textContent = money(data.balance);
+        const primaryBalance = data.balances?.[0] || (data.shop?.platform === 1
+          ? { label: '当前可提现余额', value: data.current_balance } : { label: '期末店铺余额', value: data.balance });
+        find('[data-finance-balance-label]').textContent = primaryBalance.label;
+        find('[data-finance-balance]').textContent = money(primaryBalance.value);
+        const other = find('[data-finance-other-balance]');
+        other.hidden = !data.balances?.[1];
+        if (!other.hidden) {
+          other.querySelector('span').textContent = data.balances[1].label;
+          other.querySelector('strong').textContent = money(data.balances[1].value);
+        }
         if (submit) {
           const closed = data.days.filter((day) => day.date < data.today);
           const complete = closed.filter((day) => Object.keys(names).every((kind) => day[kind] != null)).length;
-          find('[data-finance-coverage]').textContent = closed.length
-            ? `所选区间日数据齐全 ${complete}/${closed.length} 天` : '今日数据随同步更新';
+          find('[data-finance-coverage]').textContent = [data.coverage_note, data.month_note].filter(Boolean).join(' · ') || (closed.length
+            ? `所选区间日数据齐全 ${complete}/${closed.length} 天` : '今日数据随同步更新');
         }
         form.elements.start.max = data.today;
         form.elements.end.max = data.today;
@@ -252,6 +294,13 @@
     }
     detail.addEventListener('toggle', () => { if (detail.open) loadDetail(); });
     find('[data-finance-more]').addEventListener('click', () => loadDetail(true));
+    SyncCenter.bindPlatform(root, () => {
+      ++detailVersion;
+      state.summary = null;
+      find('[data-finance-rows]').replaceChildren();
+      if (!root.hidden) log('切换至' + ({ all: '全平台', '1': '淘宝', '56': '小红书' })[SyncCenter.platform()]);
+      refresh();
+    });
     return { refresh, refreshSync: () => sync?.refresh() };
   }
 

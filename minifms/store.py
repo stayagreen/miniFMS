@@ -7,6 +7,8 @@ from .config import PLATFORMS, now
 from .finance import SCHEMA as FINANCE_SCHEMA
 from .invoices import SCHEMA as INVOICE_SCHEMA
 from .settlement import SCHEMA as SETTLEMENT_SCHEMA
+from .taobao import SCHEMA as TAOBAO_SCHEMA
+from .taobao import migrate_refund_snapshots
 
 
 SCHEMA = """
@@ -130,6 +132,9 @@ class Store:
             db.executescript(INVOICE_SCHEMA)
             db.executescript(SETTLEMENT_SCHEMA)
             db.executescript(FINANCE_SCHEMA)
+            db.executescript(TAOBAO_SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            migrate_refund_snapshots(db)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(expenses)")}
             if "origin" not in columns:
                 db.execute("ALTER TABLE expenses ADD COLUMN origin TEXT NOT NULL DEFAULT 'workbook'")

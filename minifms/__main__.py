@@ -18,16 +18,20 @@ from threading import Thread
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .attachments import MAX_ATTACHMENT_SIZE, attachment_values, receipt_attachment_key
-from .config import ROOT, Settings, get_settings, now
+from .config import PLATFORMS, ROOT, Settings, get_settings, now
 from .demo import seed, seed_expenses
 from .expenses import CATEGORIES, UNCATEGORIZED, manual_expense
 from .export import expense_template, workbook_bytes
 from .finance import demo_finance_report, finance_dates, finance_report, sync_calendar
+from .finance_overview import all_platforms_calendar, all_platforms_report
 from .finance_sync import sync_finance
 from .invoices import InvoiceSource, invoice_page
 from .qimen import QimenClient, SourceError
 from .settlement import settlement_report
 from .settlement_sync import Scope, SettlementSync
+from .taobao import reconciliation_report as taobao_reconciliation, report as taobao_report
+from .taobao_cdp import launch as open_taobao_browser
+from .taobao_sync import TaobaoSync, calendar as taobao_calendar
 from .store import LISTS, Store, bounds, rows
 from .sync import Sync
 from .tax import quarter_for, workbench
@@ -73,12 +77,19 @@ def selected_quarter(query):
 
 
 def request_handler(store, settings, sync, demo, assistant=None, mobile_host=None, mobile_token=None, mobile_link=None,
-                    mobile_accounts=None, desktop_user=None, settlement_sync=None):
+                    mobile_accounts=None, desktop_user=None, settlement_sync=None, taobao_sync=None):
     accounts = mobile_accounts or {}
     attachment_secret = token_urlsafe(24)
     desktop_actor = desktop_user or f"本机 · {getuser()}"
+    workers = {"56": settlement_sync, "1": taobao_sync}
+
     def settlement_status():
         return settlement_sync.status() if settlement_sync else {"enabled": False}
+
+    def platform_worker(platform):
+        if platform not in workers:
+            raise ValueError("请选择淘宝或小红书")
+        return workers[platform]
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, content, media_type, status=200, filename=None, inline=False):
@@ -158,21 +169,52 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                     start, end = finance_dates(query, now().date())
                     detail = query.get("detail", [""])[0]
                     offset = page_offset(query)
+                    platform = query.get("platform", ["all"])[0]
+                    if platform != "all":
+                        platform_worker(platform)
                     if demo:
                         self.json(demo_finance_report(store, start, end, detail, offset))
+                    elif platform == "all":
+                        self.json(all_platforms_report(store, start, end, detail, offset))
+                    elif platform == "1":
+                        self.json(taobao_report(store, start, end, detail, offset))
                     else:
                         self.json(finance_report(store, start, end, detail=detail, offset=offset))
+                elif path == "/api/taobao/reconciliation":
+                    query = parse_qs(url.query)
+                    fee = query.get("fee", [""])[0]
+                    if len(fee) > 160:
+                        raise ValueError("费用分类无效")
+                    self.json(taobao_reconciliation(store, query.get("month", [""])[0], page_offset(query),
+                                                    fee, page_offset({"offset": query.get("fee_offset", ["0"])}),
+                                                    page_offset({"offset": query.get("deposit_offset", ["0"])})))
                 elif path == "/api/sync":
                     if mobile_host and not self.mobile_identity()[1]:
                         self.json({"error": "这个链接仅用于登记支出"}, 403)
                         return
                     query = parse_qs(url.query)
                     month = query.get("month", [""])[0]
-                    status = settlement_status()
-                    jobs = settlement_sync.manual_jobs() if settlement_sync else []
+                    platform = query.get("platform", ["all"])[0]
+                    if platform == "all":
+                        platforms = {key: {"name": PLATFORMS[int(key)],
+                                           "status": worker.status() if worker else {"enabled": False},
+                                           "jobs": worker.manual_jobs() if worker else []}
+                                     for key, worker in workers.items()}
+                        statuses = {key: part["status"] for key, part in platforms.items()}
+                        combined = {"status": {"enabled": any(status["enabled"] for status in statuses.values())},
+                                    "platforms": platforms, "today": str(now().date())}
+                        if month:
+                            combined["calendar"] = (sync_calendar(store, month, {}, demo) if demo
+                                                    else all_platforms_calendar(store, month, statuses))
+                        self.json(combined)
+                        return
+                    worker = platform_worker(platform)
+                    status = worker.status() if worker else {"enabled": False}
+                    jobs = worker.manual_jobs() if worker else []
                     current = {"status": status, "today": str(now().date()), "jobs": jobs}
                     if month:
-                        current["calendar"] = sync_calendar(store, month, status, demo)
+                        current["calendar"] = (taobao_calendar(store, month, status) if platform == "1" and not demo
+                                               else sync_calendar(store, month, status, demo))
                     self.json(current)
                 elif url.path == "/api/dashboard":
                     self.json(store.dashboard(*period(parse_qs(url.query))))
@@ -260,7 +302,7 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 return
             if path.endswith("/status"):
                 self.json({"demo": demo, "opencode": bool(assistant), "today": str(now().date()), "browse": browse,
-                           "finance_home": demo or store.has_settlement() or not settings.qimen})
+                           "finance_home": demo or store.has_settlement() or bool(store.local("taobao:identity")) or not settings.qimen})
                 return
             if not browse:
                 self.json({"error": "这个链接仅用于登记支出"}, 403)
@@ -323,22 +365,26 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 if not isinstance(data, dict):
                     raise ValueError
                 if path == "/api/sync":
-                    if not settlement_sync:
-                        self.json({"error": "请在正式工作台同步千帆"}, 403)
-                        return
                     mode, target = data.get("mode"), data.get("target", "")
                     if not isinstance(mode, str) or not isinstance(target, str):
                         self.json({"error": "请选择有效的同步范围"}, 400)
                         return
                     try:
-                        job = settlement_sync.request(mode, target, actor if mobile_host else desktop_actor)
+                        platform = str(data.get("platform", "all"))
+                        selected = workers if platform == "all" else {platform: platform_worker(platform)}
+                        active = {key: worker for key, worker in selected.items() if worker}
+                        if not active:
+                            self.json({"error": "请在正式工作台同步平台数据"}, 403)
+                            return
+                        jobs = {key: worker.request(mode, target, actor if mobile_host else desktop_actor)
+                                for key, worker in active.items()}
                     except ValueError as error:
                         self.json({"error": str(error)}, 400)
                     else:
-                        self.json({"job": job}, 202)
+                        self.json({"jobs": jobs} if platform == "all" else {"job": jobs[platform]}, 202)
                     return
                 if path == "/api/settlement/browser":
-                    self.manage_settlement()
+                    self.manage_settlement(str(data.get("platform", "56")))
                     return
                 if path == "/api/mobile/expense":
                     result = book_spoken_expense(store, assistant, data, actor)
@@ -390,20 +436,25 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 logging.exception("登记支出失败")
                 self.json({"error": "暂时无法保存，请重试"}, 500)
 
-        def manage_settlement(self):
-            if not settlement_sync:
-                self.json({"error": "请在正式工作台连接千帆"}, 403)
-                return
+        def manage_settlement(self, platform):
             try:
-                if settlement_sync.lock.locked():
-                    self.json({"error": "正在同步千帆结算"}, 409)
+                worker = platform_worker(platform)
+                label = "千牛" if platform == "1" else "千帆"
+                if not worker:
+                    self.json({"error": f"请在正式工作台连接{label}"}, 403)
                     return
-                open_xhs_browser(settlement_sync.scope.profile)
-                settlement_sync.login_opened()
-                self.record("open", "settlement", "", "打开千帆专用浏览器")
+                if not worker.lock.acquire(blocking=False):
+                    self.json({"error": f"正在同步{label}数据"}, 409)
+                    return
+                try:
+                    (open_taobao_browser if platform == "1" else open_xhs_browser)(worker.scope.profile)
+                    worker.login_opened()
+                    self.record("open", "settlement", platform, f"打开{label}专用浏览器")
+                finally:
+                    worker.lock.release()
                 self.json({"ok": True})
             except (ValueError, OSError):
-                self.json({"error": "暂时无法打开千帆专用浏览器"}, 400)
+                self.json({"error": "暂时无法打开店铺专用浏览器"}, 400)
 
         def add_attachment(self, query, actor, mobile):
             expense = query.get("expense", [""])[0]
@@ -440,8 +491,19 @@ def request_handler(store, settings, sync, demo, assistant=None, mobile_host=Non
                 self.json({"error": "附件保存失败，请重试"}, 500)
 
         def status(self):
+            taobao_job = {"enabled": False}
+            if taobao_sync:
+                taobao_job = taobao_sync.status()
+                recent = taobao_sync.manual_jobs()
+                if recent:
+                    job = recent[-1]
+                    taobao_job["last_manual"] = {key: job[key] for key in ("mode", "target", "state", "message", "missing")
+                                                 if key in job}
             return {"demo": demo, "today": str(now().date()), "configured": bool(settings.qimen) or demo,
                     "settlement_available": store.has_settlement(),
+                    "taobao_available": bool(store.local("taobao:identity")),
+                    "taobao_running": bool(taobao_sync and taobao_sync.running),
+                    "taobao_job": taobao_job,
                     "settlement_job": settlement_status(),
                     "running": sync.lock.locked(), "interval": settings.interval, "start": str(settings.start),
                     "error": store.local("source_error"), "purchase": demo or settings.cost_file is not None,
@@ -495,6 +557,7 @@ def main():
         shop = prior["shop"]["id"] if prior and not store.local("settlement:56:default:start") else ""
         scope = Scope(56, shop, store.path.parent / "xhs-browser")
         settlement_sync = None if args.demo else SettlementSync(store, scope, collect_xhs, dashboard_sync=sync_finance)
+        taobao_sync = None if args.demo else TaobaoSync(store, Scope(1, "", store.path.parent / "taobao-browser"))
         assistant = None if args.demo else OpenCode.from_environment(args.runtime / "opencode-work")
         with ExitStack() as servers:
             link = None
@@ -513,17 +576,19 @@ def main():
                 accounts = {token_urlsafe(24): name for name in names}
                 mobile = servers.enter_context(ThreadingHTTPServer((str(address), args.mobile_port),
                     request_handler(store, settings, sync, args.demo, assistant, str(address), token,
-                                    mobile_accounts=accounts, settlement_sync=settlement_sync)))
+                                    mobile_accounts=accounts, settlement_sync=settlement_sync, taobao_sync=taobao_sync)))
                 mobile.socket = tls.wrap_socket(mobile.socket, server_side=True)
                 link = f"https://{address}:{mobile.server_port}/mobile#token={token}"
             server = servers.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port),
-                request_handler(store, settings, sync, args.demo, assistant, mobile_link=link, settlement_sync=settlement_sync)))
+                request_handler(store, settings, sync, args.demo, assistant, mobile_link=link, settlement_sync=settlement_sync,
+                                taobao_sync=taobao_sync)))
             if args.demo:
                 seed(store)
                 seed_expenses(store)
             else:
                 sync.start()
                 settlement_sync.start(args.settlement_backfill)
+                taobao_sync.start()
             url = f"http://127.0.0.1:{server.server_port}"
             print(f"miniFMS {'演示' if args.demo else '本地工作台'}  {url}", flush=True)
             if link:
@@ -541,6 +606,8 @@ def main():
                 sync.close()
                 if settlement_sync:
                     settlement_sync.close()
+                if taobao_sync:
+                    taobao_sync.close()
                 if link:
                     mobile.shutdown()
     except (ValueError, OSError) as error:

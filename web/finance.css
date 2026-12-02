@@ -12,6 +12,10 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px;
 }
 .finance-periods { gap: 6px; }
+.finance-periods > label, .sync-calendar-heading > label:has([data-merchant-platform]) {
+  display: inline-flex; align-items: center; gap: 6px; font-size: .85rem;
+}
+[data-merchant-platform] { min-height: 32px; }
 .finance-home button, .finance-home input {
   font: inherit; color: inherit; min-height: 38px; min-width: 0; padding: 5px 10px;
   border: 1px solid var(--finance-line); border-radius: 7px; background: white;
@@ -45,6 +49,7 @@
 .finance-positive { align-items: end; border-bottom: 1px solid var(--finance-line); }
 .finance-point i { height: 0; width: min(46%, 24px); background: var(--finance-bar); }
 .finance-negative i { background: var(--finance-negative); }
+.finance-point-partial i { opacity: .55; }
 .finance-point-missing .finance-positive::after { content: "–"; color: var(--finance-muted); }
 .finance-tip { margin: 3px 0; min-height: 1.3em; }
 .finance-details summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
